@@ -1,4 +1,5 @@
 import { SEED_CARS } from './data.js';
+import { OLD_DETAILS } from './oldDetails.js';
 import { syncToRemote } from './sync.js';
 import { getCollection, removeCharacterItems } from './tracker.js';
 
@@ -13,6 +14,16 @@ function getCustom() {
 function getOverrides() {
   try { return JSON.parse(localStorage.getItem(OVERRIDES_KEY) || '{}'); }
   catch { return {}; }
+}
+
+/** Saved changes to a built-in character, minus any copy of a detail that has since been corrected */
+function overrideFor(id, overrides) {
+  const { detailsChecked, ...saved } = overrides[id] || {};
+  if (detailsChecked) return saved;
+  for (const [field, old] of Object.entries(OLD_DETAILS[id] || {})) {
+    if (JSON.stringify(saved[field]) === JSON.stringify(old)) delete saved[field];
+  }
+  return saved;
 }
 
 const isEmpty = (c, collection) =>
@@ -39,7 +50,7 @@ export function getAllCharacters() {
 
   const seeds = SEED_CARS.map(seed => {
     const custom = customById.get(seed.id);
-    const merged = { ...seed, ...overrides[seed.id] };
+    const merged = { ...seed, ...overrideFor(seed.id, overrides) };
     if (custom) {
       if (!merged.images?.length) merged.images = custom.images;
       if (!merged.profileImage) merged.profileImage = custom.profileImage;
@@ -82,7 +93,7 @@ export function saveCharacter(char) {
     // Store only the editable fields as an override
     const overrides = getOverrides();
     const { id, ...fields } = char;
-    overrides[id] = fields;
+    overrides[id] = { ...fields, detailsChecked: true };
     localStorage.setItem(OVERRIDES_KEY, JSON.stringify(overrides));
     syncToRemote(OVERRIDES_KEY);
   } else {
