@@ -1,5 +1,6 @@
 import { SEED_CARS } from './data.js';
 import { syncToRemote } from './sync.js';
+import { getCollection, removeCharacterItems } from './tracker.js';
 
 const CUSTOM_KEY    = 'cars_custom_characters';
 const OVERRIDES_KEY = 'cars_character_overrides';
@@ -14,20 +15,55 @@ function getOverrides() {
   catch { return {}; }
 }
 
-/** Return all characters: seed (with overrides applied) + custom (deduped) */
+const isEmpty = (c, collection) =>
+  !c.profileImage && !(c.images && c.images.length) && !(collection[c.id]?.items?.length);
+
+/** Same name (ignoring a trailing "#63") and same racing number */
+function identityKey(c) {
+  const name = (c.name || '').toLowerCase().replace(/#\s*\d+\s*$/, '').trim();
+  return `${name}|${c.number || ''}`;
+}
+
+/**
+ * Return all characters: seed (with overrides applied) + custom.
+ * A custom entry that shares its id with a seed character is the same character, so the
+ * two are combined. Other look-alikes are only left out when they hold no photos and no
+ * die-casts: two characters can share a name (Bubba Wheelhouse #84 and #63), and an entry
+ * with data in it must never disappear.
+ */
 export function getAllCharacters() {
-  const overrides = getOverrides();
-  const merged = SEED_CARS.map(c => {
-    const ov = overrides[c.id];
-    return ov ? { ...c, ...ov } : c;
+  const overrides  = getOverrides();
+  const customs    = getCustom();
+  const collection = getCollection();
+  const customById = new Map(customs.map(c => [c.id, c]));
+
+  const seeds = SEED_CARS.map(seed => {
+    const custom = customById.get(seed.id);
+    const merged = { ...seed, ...overrides[seed.id] };
+    if (custom) {
+      if (!merged.images?.length) merged.images = custom.images;
+      if (!merged.profileImage) merged.profileImage = custom.profileImage;
+    }
+    return { ...merged, id: seed.id, isCustom: false, images: [...(merged.images || [])], movies: [...(merged.movies || [])] };
   });
+
   const seedIds = new Set(SEED_CARS.map(c => c.id));
-  const seedNames = new Set(SEED_CARS.map(c => c.name.toLowerCase()));
-  // Filter out custom chars that now exist in seed data (by id or name)
-  const customs = getCustom().filter(c =>
-    !seedIds.has(c.id) && !seedNames.has(c.name.toLowerCase())
-  );
-  return [...merged, ...customs];
+  const others  = customs.filter(c => !seedIds.has(c.id));
+  const kept    = new Set([...seeds, ...others.filter(c => !isEmpty(c, collection))].map(identityKey));
+  const visible = others.filter(c => {
+    if (!isEmpty(c, collection)) return true;
+    const key = identityKey(c);
+    if (kept.has(key)) return false;
+    kept.add(key);
+    return true;
+  });
+  return [...seeds, ...visible];
+}
+
+/** An existing character with the same name and number, if any */
+export function findSameCharacter(name, number) {
+  const key = identityKey({ name, number });
+  return getAllCharacters().find(c => identityKey(c) === key) || null;
 }
 
 /** Single character by id */
@@ -57,13 +93,14 @@ export function saveCharacter(char) {
   }
 }
 
-/** Delete a custom character (seed chars cannot be deleted). */
+/** Delete a custom character and its tracked die-casts (seed chars cannot be deleted). */
 export function deleteCharacter(id) {
   const isSeed = SEED_CARS.some(c => c.id === id);
   if (isSeed) return false;
   const customs = getCustom().filter(c => c.id !== id);
   localStorage.setItem(CUSTOM_KEY, JSON.stringify(customs));
   syncToRemote(CUSTOM_KEY);
+  removeCharacterItems(id);
   return true;
 }
 
@@ -72,7 +109,7 @@ export function slugify(name) {
   let base = name.toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-|-$/g, '');
-  const all = getAllCharacters().map(c => c.id);
+  const all = [...SEED_CARS, ...getCustom()].map(c => c.id);
   if (!all.includes(base)) return base;
   let i = 2;
   while (all.includes(`${base}-${i}`)) i++;

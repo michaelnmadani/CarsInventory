@@ -1,0 +1,9 @@
+{
+  "name": "cars-inventory",
+  "private": true,
+  "type": "module",
+  "engines": { "node": "24.x" },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0"
+  }
+}

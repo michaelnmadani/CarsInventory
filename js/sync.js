@@ -23,10 +23,11 @@ function getClient() {
 /**
  * Load all app data from Supabase into localStorage.
  * Call once at app startup before rendering.
+ * @returns {Promise<boolean>} False if the remote copy couldn't be loaded
  */
 export async function initSync() {
   const client = getClient();
-  if (!client) return;
+  if (!client) return false;
 
   try {
     const { data, error } = await client
@@ -35,7 +36,7 @@ export async function initSync() {
 
     if (error) {
       console.error('Sync: failed to load remote data:', error.message);
-      return;
+      return false;
     }
 
     if (data && data.length > 0) {
@@ -50,9 +51,16 @@ export async function initSync() {
       }
       console.log(`Sync: loaded ${data.length} keys from Supabase`);
     }
+    return true;
   } catch (err) {
     console.error('Sync: init error:', err);
+    return false;
   }
+}
+
+function reportFailure(key, reason) {
+  console.error(`Sync: failed to push "${key}":`, reason);
+  window.dispatchEvent(new CustomEvent('cars:sync-failed'));
 }
 
 /**
@@ -71,9 +79,9 @@ export function syncToRemote(key) {
       .from(TABLE)
       .upsert({ key, value, updated_at: new Date().toISOString() }, { onConflict: 'key' })
       .then(({ error }) => {
-        if (error) console.error(`Sync: failed to push "${key}":`, error.message);
-      });
+        if (error) reportFailure(key, error.message);
+      }, (err) => reportFailure(key, err));
   } catch (err) {
-    console.error(`Sync: push error for "${key}":`, err);
+    reportFailure(key, err);
   }
 }

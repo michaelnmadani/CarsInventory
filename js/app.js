@@ -1,1337 +1,672 @@
 import { isLoggedIn, getAuth, clearAuth } from './auth.js';
-import { onRoute, initRouter, navigate } from './router.js';
-import { getAllCharacters, getCharacter, saveCharacter, deleteCharacter, slugify, resolveImage, resolveGallery } from './store.js';
+import { onRoute, initRouter, navigate, refresh, currentRoute } from './router.js';
+import { getAllCharacters, getCharacter, saveCharacter, deleteCharacter, slugify, resolveImage, resolveGallery, findSameCharacter } from './store.js';
 import { searchCars } from './search.js';
-import { getCarCount, getCarItems, addCarItem, removeCarItem, updateItemPhoto, updateItemStatus, getStats, getAllItems, cleanOrphans } from './tracker.js';
-import { compressImage, blobExtension } from './imageUtils.js';
-import { uploadImage, listImages, deleteImage as deleteRemoteImage, isSupabaseReady, listAllImages, uploadToPath } from './supabase.js';
+import { getCarCount, getCarItems, addCarItem, removeCarItem, updateItemPhoto, updateItemStatus, getStats, getAllItems } from './tracker.js';
+import { compressImage } from './imageUtils.js';
+import { listImages, deleteImage as deleteRemoteImage, isSupabaseReady, listAllImages, uploadToPath } from './supabase.js';
 import { initSync } from './sync.js';
+import { renderScan } from './scan.js';
+import { esc, icons, MOVIES, movieClass, movieTagsHTML, carImageHTML, isWish, statusPill, toast, showSpinner, hideSpinner, openDialog, photoPickerHTML, wirePhotoPicker, uploadPhoto, openLightbox } from './ui.js';
 
 // ── Auth guard ────────────────────────────────────────────────
 if (!isLoggedIn()) { window.location.href = 'index.html'; }
 
-// ── Navbar ────────────────────────────────────────────────────
-const navbarEl    = document.getElementById('navbar');
-const mobileEl    = document.getElementById('mobileMenu');
-let   mobileOpen  = false;
+// ── Navigation ────────────────────────────────────────────────
+const link = (route, icon, label, cls = '') =>
+  `<a class="nav-link ${cls}" href="#${route}" data-route="${route}">${icon}<span>${label}</span></a>`;
 
-function renderNavbar() {
-  const auth = getAuth();
-  const logo = `<svg width="30" height="18" viewBox="0 0 60 36" fill="none"><rect x="4" y="10" width="52" height="18" rx="6" fill="#c1272d"/><rect x="14" y="4" width="28" height="14" rx="4" fill="#e8333a"/><circle cx="12" cy="28" r="6" fill="#1a1a2e" stroke="#f5c518" stroke-width="2"/><circle cx="48" cy="28" r="6" fill="#1a1a2e" stroke="#f5c518" stroke-width="2"/></svg>`;
+function renderNavigation() {
+  document.getElementById('navbar').innerHTML = `
+    <a class="brand" href="#/dashboard"><img src="favicon.svg" alt="" width="34" height="34"><span>Cars Tracker</span></a>
+    <nav class="top-nav" aria-label="Main">
+      ${link('/dashboard', '', 'Dashboard')}
+      ${link('/database', '', 'Database')}
+      ${link('/collection', '', 'Collection')}
+      ${link('/mycars', '', 'All Cars')}
+      ${link('/add', '', 'Add')}
+      ${link('/scan', icons.camera, 'Scan a car', 'nav-scan')}
+    </nav>
+    <a class="icon-btn only-mobile" href="#/add" aria-label="Add a character">${icons.plus}</a>
+    <button class="icon-btn" id="logoutBtn" aria-label="Log out" title="Log out">${icons.logout}</button>`;
 
-  navbarEl.innerHTML = `
-    <a class="navbar-brand" href="#/dashboard">${logo} Cars Tracker</a>
-    <div class="navbar-nav">
-      <a class="nav-link" href="#/dashboard" data-route="/dashboard">Dashboard</a>
-      <a class="nav-link" href="#/database" data-route="/database">Database</a>
-      <a class="nav-link" href="#/collection" data-route="/collection">Collection</a>
-      <a class="nav-link" href="#/mycars" data-route="/mycars">All Cars</a>
-      <a class="nav-link" href="#/add" data-route="/add">+ Add Car</a>
-    </div>
-    <div class="navbar-actions">
-      <span class="navbar-user">${auth ? auth.username : ''}</span>
-      <button class="btn btn-sm btn-ghost" id="logoutBtn">Logout</button>
-    </div>
-    <button class="hamburger" id="hamburgerBtn" aria-label="Menu">
-      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h18M3 6h18M3 18h18"/></svg>
-    </button>`;
+  document.getElementById('tabbar').innerHTML =
+    link('/dashboard', icons.home, 'Home') +
+    link('/database', icons.database, 'Database') +
+    link('/scan', icons.camera, 'Scan', 'tab-scan') +
+    link('/collection', icons.trophy, 'Collection') +
+    link('/mycars', icons.list, 'All Cars');
 
-  mobileEl.innerHTML = `
-    <a class="nav-link" href="#/dashboard" data-route="/dashboard">Dashboard</a>
-    <a class="nav-link" href="#/database" data-route="/database">Database</a>
-    <a class="nav-link" href="#/collection" data-route="/collection">Collection</a>
-    <a class="nav-link" href="#/mycars" data-route="/mycars">All Cars</a>
-    <a class="nav-link" href="#/add" data-route="/add">+ Add Car</a>
-    <div class="navbar-user">Signed in as <strong>${auth ? auth.username : ''}</strong></div>
-    <button class="btn btn-sm btn-ghost" id="logoutBtnMobile" style="margin-top:8px">Logout</button>`;
-
-  document.getElementById('logoutBtn').addEventListener('click', logout);
-  document.getElementById('logoutBtnMobile')?.addEventListener('click', logout);
-  document.getElementById('hamburgerBtn').addEventListener('click', () => {
-    mobileOpen = !mobileOpen;
-    mobileEl.classList.toggle('open', mobileOpen);
-  });
-
-  // close mobile on nav
-  mobileEl.querySelectorAll('.nav-link').forEach(l => {
-    l.addEventListener('click', () => { mobileOpen = false; mobileEl.classList.remove('open'); });
+  document.getElementById('logoutBtn').addEventListener('click', () => {
+    clearAuth();
+    window.location.href = 'index.html';
   });
 }
-
-function logout() { clearAuth(); window.location.href = 'index.html'; }
 
 // ── Helpers ───────────────────────────────────────────────────
-function carImageHTML(char, cls = '') {
-  const src = resolveImage(char);
-  if (src) {
-    return `<img src="${esc(src)}" alt="${esc(char.name)}" class="${cls}" loading="lazy" decoding="async" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'">
-            <div class="car-silhouette" style="--car-color:${esc(char.color || '#c1272d')};display:none">
-              <div class="car-cabin"></div><div class="car-window"></div><div class="car-body"></div>
-              <div class="car-wheel wheel-rear"></div><div class="car-wheel wheel-front"></div>
-              <div class="car-number">${esc(char.number || '')}</div>
-            </div>`;
-  }
-  return `<div class="car-silhouette" style="--car-color:${esc(char.color || '#c1272d')}">
-            <div class="car-cabin"></div><div class="car-window"></div><div class="car-body"></div>
-            <div class="car-wheel wheel-rear"></div><div class="car-wheel wheel-front"></div>
-            <div class="car-number">${esc(char.number || '')}</div>
-          </div>`;
-}
-
-function movieTagsHTML(movies) {
-  return (movies || []).map(m => {
-    const n = m === 'Cars' ? 1 : m === 'Cars 2' ? 2 : m === 'Cars 3' ? 3 : 4;
-    return `<span class="movie-tag movie-tag-${n}">${esc(m)}</span>`;
-  }).join('');
-}
-
-function trackerHTML(id, type, count) {
-  return `<div class="tracker-controls">
-    <span class="tracker-count ${count > 0 ? 'has-items' : ''}">${count}</span>
-    <button class="btn-icon btn-icon-add" data-add-car="${id}" data-add-type="${type}">+</button>
-  </div>`;
-}
-
-function esc(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
-
-function wireAddCarButtons(el) {
-  el.querySelectorAll('[data-add-car]').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const charId = btn.dataset.addCar;
-      const type   = btn.dataset.addType;
-      openAddItemModal(charId, type);
-    });
-  });
-}
-
-// ── Add Item Modal ────────────────────────────────────────────
-function openAddItemModal(charId, type) {
-  const existing = document.getElementById('addItemModal');
-  if (existing) existing.remove();
-
-  const typeLabel = type === 'large' ? 'Large' : 'Mini';
-  const modal = document.createElement('div');
-  modal.className = 'modal-overlay';
-  modal.id = 'addItemModal';
-  modal.innerHTML = `
-    <div class="modal-card">
-      <h3>Add ${typeLabel} Die-cast</h3>
-      <div class="form-group">
-        <label for="itemName">Name *</label>
-        <input class="form-control" id="itemName" type="text" placeholder="e.g. Birthday McQueen" required autofocus>
-      </div>
-      <div class="form-group">
-        <label>Status</label>
-        <div class="status-toggle">
-          <button type="button" class="status-btn active" id="statusOwned" data-status="owned">&#10003; Owned</button>
-          <button type="button" class="status-btn" id="statusUnpurchased" data-status="unpurchased">&#9733; Wishlist</button>
-        </div>
-      </div>
-      <div class="modal-photo-row">
-        <span class="text-muted" style="font-size:0.85rem">Want to add a photo?</span>
-        <div class="flex-gap">
-          <button type="button" class="btn btn-sm btn-primary" id="modalUploadBtn">${uploadIconSVG} Upload</button>
-          <button type="button" class="btn btn-sm btn-accent" id="modalCameraBtn">${cameraIconSVG} Camera</button>
-        </div>
-        <input type="file" accept="image/*" id="modalFileInput" hidden>
-        <input type="file" accept="image/*" capture="environment" id="modalCameraInput" hidden>
-      </div>
-      <div id="modalPhotoPreview" class="modal-photo-preview" style="display:none">
-        <img id="modalPreviewImg" src="" alt="Preview">
-        <button type="button" class="btn btn-sm btn-ghost" id="modalRemovePhoto">Remove</button>
-      </div>
-      <div class="form-actions" style="border:none;padding-top:16px;margin-top:8px">
-        <button type="button" class="btn btn-ghost" id="modalCancel">Cancel</button>
-        <button type="button" class="btn btn-primary" id="modalSave">Save</button>
-      </div>
-    </div>`;
-  document.body.appendChild(modal);
-
-  let selectedFile = null;
-  let selectedStatus = 'owned';
-
-  const nameInput     = document.getElementById('itemName');
-  const fileInput     = document.getElementById('modalFileInput');
-  const cameraInput   = document.getElementById('modalCameraInput');
-  const previewWrap   = document.getElementById('modalPhotoPreview');
-  const previewImg    = document.getElementById('modalPreviewImg');
-
-  // Status toggle
-  modal.querySelectorAll('.status-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      selectedStatus = btn.dataset.status;
-      modal.querySelectorAll('.status-btn').forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-    });
-  });
-
-  document.getElementById('modalUploadBtn').addEventListener('click', () => fileInput.click());
-  document.getElementById('modalCameraBtn').addEventListener('click', () => cameraInput.click());
-
-  function onFile(file) {
-    selectedFile = file;
-    previewImg.src = URL.createObjectURL(file);
-    previewWrap.style.display = 'flex';
-  }
-
-  fileInput.addEventListener('change', () => { if (fileInput.files[0]) onFile(fileInput.files[0]); });
-  cameraInput.addEventListener('change', () => { if (cameraInput.files[0]) onFile(cameraInput.files[0]); });
-
-  document.getElementById('modalRemovePhoto').addEventListener('click', () => {
-    selectedFile = null;
-    previewWrap.style.display = 'none';
-    previewImg.src = '';
-  });
-
-  document.getElementById('modalCancel').addEventListener('click', closeAddItemModal);
-  modal.addEventListener('click', (e) => { if (e.target === modal) closeAddItemModal(); });
-
-  document.getElementById('modalSave').addEventListener('click', async () => {
-    const name = nameInput.value.trim();
-    if (!name) { nameInput.focus(); nameInput.style.borderColor = 'var(--color-danger)'; return; }
-
-    let photoUrl = '';
-    if (selectedFile) {
-      photoUrl = await handlePhotoUpload(selectedFile, charId);
-      if (photoUrl) {
-        const char = getCharacter(charId);
-        if (char) {
-          if (!char.images) char.images = [];
-          char.images.push(photoUrl);
-          saveCharacter(char);
-        }
-      }
-    }
-
-    addCarItem(charId, name, type, photoUrl, selectedStatus);
-    closeAddItemModal();
-    window.dispatchEvent(new HashChangeEvent('hashchange'));
-  });
-
-  nameInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') document.getElementById('modalSave').click();
-  });
-}
-
-function closeAddItemModal() {
-  document.getElementById('addItemModal')?.remove();
-}
-
 function sortCars(cars) {
-  return [...cars].sort((a, b) => {
-    const na = a.number ? parseInt(a.number) || 99999 : 99999;
-    const nb = b.number ? parseInt(b.number) || 99999 : 99999;
-    if (na !== nb) return na - nb;
-    return a.name.localeCompare(b.name);
+  const num = (c) => parseInt(c.number) || 99999;
+  return [...cars].sort((a, b) => num(a) - num(b) || a.name.localeCompare(b.name));
+}
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+const emptyHTML = (title, body) => `<div class="empty">${icons.search}<h2>${title}</h2><p>${body}</p></div>`;
+
+function debounced(fn, ms = 180) {
+  let timer;
+  return (...args) => { clearTimeout(timer); timer = setTimeout(() => fn(...args), ms); };
+}
+
+/** Add an uploaded photo to a character's gallery */
+function addToGallery(characterId, url) {
+  const char = getCharacter(characterId);
+  if (!char || char.images.includes(url)) return;
+  saveCharacter({ ...char, images: [...char.images, url] });
+}
+
+// ── Add a die-cast ────────────────────────────────────────────
+function openAddItem(charId, type) {
+  let file = null;
+  const seg = (name, value, label, on) =>
+    `<label class="seg"><input type="radio" name="${name}" value="${value}" ${on ? 'checked' : ''}><span>${label}</span></label>`;
+  const dlg = openDialog(`
+    <form class="stack">
+      <h2>Add a model</h2>
+      <label class="field"><span>Model name</span><input class="input" name="name" placeholder="e.g. Birthday McQueen" required autofocus></label>
+      <fieldset class="field"><legend>Size</legend><div class="segs">${seg('type', 'large', 'Large', type === 'large')}${seg('type', 'mini', 'Mini', type === 'mini')}</div></fieldset>
+      <fieldset class="field"><legend>Do you have it?</legend><div class="segs">${seg('status', 'owned', 'Owned', true)}${seg('status', 'unpurchased', 'Wishlist', false)}</div></fieldset>
+      <div class="field"><span>Photo</span>
+        <img class="form-preview" id="itemPreview" alt="Chosen photo" hidden>
+        ${photoPickerHTML()}
+      </div>
+      <div class="actions"><button type="button" class="btn btn-quiet" data-close>Cancel</button><button class="btn btn-red" id="itemSave">Add model</button></div>
+    </form>`);
+
+  wirePhotoPicker(dlg, (f) => {
+    file = f;
+    const img = dlg.querySelector('#itemPreview');
+    img.src = URL.createObjectURL(f);
+    img.hidden = false;
+  });
+
+  dlg.querySelector('form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const data = new FormData(e.target);
+    const name = data.get('name').trim();
+    if (!name) return;
+    const button = dlg.querySelector('#itemSave');
+    if (button.disabled) return;
+
+    let url = '';
+    if (file) {
+      button.disabled = true;
+      url = await uploadPhoto(file, charId);
+      button.disabled = false;
+      if (!url) return;   // the toast explains; the form stays open to try again
+      addToGallery(charId, url);
+    }
+    addCarItem(charId, name, data.get('type'), url, data.get('status'));
+    dlg.close();
+    toast(`${name} added`, 'good');
+    refresh();
   });
 }
 
-// ── Lightbox ──────────────────────────────────────────────────
-let lightboxImages = [];
-let lightboxIndex  = 0;
-
-function openLightbox(images, startIndex = 0) {
-  lightboxImages = images;
-  lightboxIndex  = startIndex;
-
-  const existing = document.getElementById('lightbox');
-  if (existing) existing.remove();
-
-  const lb = document.createElement('div');
-  lb.className = 'lightbox';
-  lb.id = 'lightbox';
-  lb.innerHTML = `
-    <button class="lightbox-close">&times;</button>
-    <button class="lightbox-prev">&larr;</button>
-    <img class="lightbox-img" id="lightboxImg" src="${esc(images[startIndex])}">
-    <button class="lightbox-next">&rarr;</button>
-    <span class="lightbox-counter" id="lightboxCounter">${startIndex + 1} / ${images.length}</span>`;
-  document.body.appendChild(lb);
-
-  const img     = document.getElementById('lightboxImg');
-  const counter = document.getElementById('lightboxCounter');
-
-  function show(i) {
-    lightboxIndex = (i + images.length) % images.length;
-    img.src = images[lightboxIndex];
-    counter.textContent = `${lightboxIndex + 1} / ${images.length}`;
-  }
-
-  lb.querySelector('.lightbox-close').addEventListener('click', closeLightbox);
-  lb.querySelector('.lightbox-prev').addEventListener('click', () => show(lightboxIndex - 1));
-  lb.querySelector('.lightbox-next').addEventListener('click', () => show(lightboxIndex + 1));
-  lb.addEventListener('click', (e) => { if (e.target === lb) closeLightbox(); });
-
-  document.addEventListener('keydown', lightboxKeyHandler);
-}
-
-function closeLightbox() {
-  const lb = document.getElementById('lightbox');
-  if (lb) lb.remove();
-  document.removeEventListener('keydown', lightboxKeyHandler);
-}
-
-function lightboxKeyHandler(e) {
-  if (e.key === 'Escape') closeLightbox();
-  if (e.key === 'ArrowLeft')  { lightboxIndex = (lightboxIndex - 1 + lightboxImages.length) % lightboxImages.length; document.getElementById('lightboxImg').src = lightboxImages[lightboxIndex]; document.getElementById('lightboxCounter').textContent = `${lightboxIndex + 1} / ${lightboxImages.length}`; }
-  if (e.key === 'ArrowRight') { lightboxIndex = (lightboxIndex + 1) % lightboxImages.length; document.getElementById('lightboxImg').src = lightboxImages[lightboxIndex]; document.getElementById('lightboxCounter').textContent = `${lightboxIndex + 1} / ${lightboxImages.length}`; }
-}
-
-// ── Upload spinner ────────────────────────────────────────────
-function showSpinner(msg = 'Uploading...') {
-  const el = document.createElement('div');
-  el.className = 'upload-spinner';
-  el.id = 'uploadSpinner';
-  el.innerHTML = `<div class="spinner"></div><span>${esc(msg)}</span>`;
-  document.body.appendChild(el);
-}
-function hideSpinner() { document.getElementById('uploadSpinner')?.remove(); }
-
-// ── Photo upload helper ───────────────────────────────────────
-async function handlePhotoUpload(file, characterId) {
-  if (!file) return null;
-  showSpinner('Compressing & uploading...');
-  try {
-    const blob = await compressImage(file, 600, 0.55);
-    const ext  = blobExtension(blob);
-    const url  = await uploadImage(characterId, blob, ext);
-    if (!url) throw new Error('Upload failed');
-    return url;
-  } catch (err) {
-    console.error('Photo upload error:', err);
-    alert('Failed to upload image. Please try again.');
-    return null;
-  } finally {
-    hideSpinner();
-  }
-}
-
-// Camera icon SVG
-const cameraIconSVG = `<svg class="camera-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 19a2 2 0 01-2 2H3a2 2 0 01-2-2V8a2 2 0 012-2h4l2-3h6l2 3h4a2 2 0 012 2z"/><circle cx="12" cy="13" r="4"/></svg>`;
-const uploadIconSVG = `<svg class="camera-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>`;
-
-// ── Dashboard View ────────────────────────────────────────────
+// ── Dashboard ─────────────────────────────────────────────────
 function renderDashboard(appEl) {
   const chars = getAllCharacters();
-  const stats = getStats(chars.length);
-  const auth  = getAuth();
+  const stats = getStats(chars);
 
   appEl.innerHTML = `
     <div class="page">
-      <div class="stripe-header">
-        <h2>Welcome back, ${esc(auth ? auth.username : 'Racer')}!</h2>
-        <p>Track your Cars Universe die-cast collection</p>
+      <header class="page-head"><h1>Hi ${esc(getAuth()?.username || 'Racer')}!</h1></header>
+
+      <section class="hero">
+        <div>
+          <h2>Do we have this one?</h2>
+          <p>Take a photo of a car to find out, or type its name.</p>
+        </div>
+        <a class="btn btn-gold btn-big" href="#/scan">${icons.camera}Scan a car</a>
+        <form class="search" id="homeSearch" role="search">
+          ${icons.search}<input class="input" type="search" name="q" placeholder="Name or number" aria-label="Name or number" enterkeyhint="search">
+          <button class="btn btn-quiet">Search</button>
+        </form>
+      </section>
+
+      <section class="panel progress">
+        <div class="progress-top"><h2>${stats.uniqueOwned} of ${stats.total} characters collected</h2><strong>${stats.pct}%</strong></div>
+        <div class="track" role="progressbar" aria-label="Characters collected" aria-valuenow="${stats.pct}" aria-valuemin="0" aria-valuemax="100"><div class="track-fill" style="width:${stats.pct}%"></div></div>
+      </section>
+
+      <div class="stats">
+        <a class="stat" href="#/mycars" data-show="owned large"><strong>${stats.totalLarge}</strong><span>Large owned</span></a>
+        <a class="stat" href="#/mycars" data-show="owned mini"><strong>${stats.totalMini}</strong><span>Mini owned</span></a>
+        <a class="stat stat-wish" href="#/mycars" data-show="wishlist all"><strong>${stats.totalWish}</strong><span>On the wishlist</span></a>
       </div>
 
-      <div class="stats-grid">
-        <div class="stat-card">
-          <div class="stat-card-value">${stats.uniqueOwned}</div>
-          <div class="stat-card-label">Cars Owned</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-card-value">${stats.total}</div>
-          <div class="stat-card-label">Total Cars</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-card-value">${stats.totalLarge}</div>
-          <div class="stat-card-label">Large Die-casts</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-card-value">${stats.totalMini}</div>
-          <div class="stat-card-label">Mini Die-casts</div>
-        </div>
-      </div>
-
-      <div class="progress-section">
-        <div class="progress-label">
-          <span>Collection Progress</span>
-          <span>${stats.pct}%</span>
-        </div>
-        <div class="progress-bar-bg">
-          <div class="progress-bar-fill" style="width:${stats.pct}%"></div>
-        </div>
-      </div>
-
-      <div class="quick-links">
-        <a class="btn btn-primary" href="#/database">Browse Database</a>
-        <a class="btn btn-secondary" href="#/collection">View Collection</a>
-        <a class="btn btn-accent" href="#/add">+ Add Character</a>
-        <button class="btn btn-ghost" id="compressAllBtn">Compress Images</button>
-      </div>
-      <div id="compressStatus" class="compress-status" style="display:none"></div>
+      <details class="tools">
+        <summary>Photo storage</summary>
+        <p>New photos are already made smaller when you add them. This does the same for older ones.</p>
+        <button class="btn btn-quiet" id="compressAllBtn">Compress old photos</button>
+        <p id="compressStatus" role="status"></p>
+      </details>
     </div>`;
 
-  document.getElementById('compressAllBtn').addEventListener('click', compressAllSupabaseImages);
+  appEl.querySelector('#homeSearch').addEventListener('submit', (e) => {
+    e.preventDefault();
+    dbQuery = new FormData(e.target).get('q');
+    dbMovie = '';
+    navigate('#/database');
+  });
+  appEl.querySelectorAll('[data-show]').forEach(el => el.addEventListener('click', () => {
+    [acStatus, acType] = el.dataset.show.split(' ');
+    acSearch = '';
+  }));
+  appEl.querySelector('#compressAllBtn').addEventListener('click', compressAllImages);
 }
 
-async function compressAllSupabaseImages() {
+async function compressAllImages() {
   const statusEl = document.getElementById('compressStatus');
   const btn      = document.getElementById('compressAllBtn');
-  if (!statusEl || !btn) return;
-
-  if (!confirm('This will re-compress all images stored in Supabase. Continue?')) return;
+  if (!confirm('Compress all stored photos? Keep this page open until it finishes.')) return;
 
   btn.disabled = true;
-  btn.textContent = 'Compressing...';
-  statusEl.style.display = 'block';
-  statusEl.textContent = 'Listing all images...';
-
+  statusEl.textContent = 'Finding photos…';
+  let done = 0, skipped = 0, failed = 0;
   try {
-    const allFiles = await listAllImages();
-    if (allFiles.length === 0) {
-      statusEl.textContent = 'No images found in storage.';
-      btn.disabled = false;
-      btn.textContent = 'Compress Images';
-      return;
-    }
-
-    let done = 0, skipped = 0, failed = 0;
-    statusEl.textContent = `Found ${allFiles.length} images. Starting compression...`;
-
-    for (const file of allFiles) {
+    const files = await listAllImages();
+    for (const file of files) {
       try {
-        // Download the image
         const resp = await fetch(file.url);
-        if (!resp.ok) { failed++; statusEl.textContent = `${done + skipped + failed}/${allFiles.length} — Failed to download ${file.path} (${resp.status})`; continue; }
-        const origBlob = await resp.blob();
-
-        // Skip non-image files (treat unknown type as image)
-        if (origBlob.type && !origBlob.type.startsWith('image/')) { skipped++; continue; }
-
-        // Compress — pass as File to ensure Image() can load it
-        const imageBlob = new Blob([origBlob], { type: origBlob.type || 'image/jpeg' });
-        const compressed = await compressImage(imageBlob, 600, 0.55);
-
-        // Only re-upload if actually smaller
-        if (compressed.size < origBlob.size) {
-          const ok = await uploadToPath(file.path, compressed);
-          if (ok) {
-            done++;
-            const saved = Math.round((1 - compressed.size / origBlob.size) * 100);
-            statusEl.textContent = `${done + skipped + failed}/${allFiles.length} — Compressed ${file.path} (${saved}% smaller)`;
-          } else {
-            failed++;
-            statusEl.textContent = `${done + skipped + failed}/${allFiles.length} — Upload failed for ${file.path}`;
-          }
-        } else {
-          skipped++;
-          statusEl.textContent = `${done + skipped + failed}/${allFiles.length} — Skipped ${file.path} (already optimal)`;
-        }
-      } catch (e) {
-        console.error(`Failed to compress ${file.path}:`, e);
+        if (!resp.ok) throw new Error(`download failed (${resp.status})`);
+        const original = await resp.blob();
+        if (original.type && !original.type.startsWith('image/')) { skipped++; continue; }
+        const smaller = await compressImage(new Blob([original], { type: original.type || 'image/jpeg' }), 600, 0.55);
+        if (smaller.size >= original.size) skipped++;
+        else if (await uploadToPath(file.path, smaller)) done++;
+        else failed++;
+      } catch (err) {
+        console.error(`Failed to compress ${file.path}:`, err);
         failed++;
-        statusEl.textContent = `${done + skipped + failed}/${allFiles.length} — Error: ${file.path} (${e.message})`;
       }
+      statusEl.textContent = `${done + skipped + failed} of ${files.length} checked`;
     }
-
-    statusEl.textContent = `Done! ${done} compressed, ${skipped} skipped (already small), ${failed} failed.`;
+    statusEl.textContent = `Finished: ${done} compressed, ${skipped} already small, ${failed} failed.`;
   } catch (err) {
-    statusEl.textContent = `Error: ${err.message}`;
+    statusEl.textContent = `Couldn’t finish: ${err.message}`;
   }
-
   btn.disabled = false;
-  btn.textContent = 'Compress Images';
 }
 
-// ── Database View ─────────────────────────────────────────────
+// ── Database ──────────────────────────────────────────────────
 let dbQuery = '';
 let dbMovie = '';
 
 function renderDatabase(appEl) {
-  const allCars = getAllCharacters();
-
-  const searchIcon = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>`;
-
-  // Only build the full shell once; subsequent calls just update the grid
-  if (!appEl.querySelector('#dbSearch')) {
-    appEl.innerHTML = `
-      <div class="page">
-        <div class="stripe-header">
-          <h2>Cars Database</h2>
-          <p id="dbCharCount">${allCars.length} characters from the Cars Universe</p>
+  appEl.innerHTML = `
+    <div class="page">
+      <header class="page-head"><h1>Database</h1><p id="dbCount" role="status"></p></header>
+      <div class="toolbar">
+        <div class="search">${icons.search}<input class="input" id="dbSearch" type="search" placeholder="Name, number or sponsor" aria-label="Search characters" value="${esc(dbQuery)}"></div>
+        <div class="chips" id="dbMovies" role="group" aria-label="Movie">
+          ${['', ...MOVIES].map(m => `<button class="chip" data-movie="${m}" aria-pressed="${m === dbMovie}">${m || 'All'}</button>`).join('')}
         </div>
+      </div>
+      <div id="dbGrid"></div>
+    </div>`;
 
-        <div class="search-bar-row">
-          <div class="search-input-wrap">
-            ${searchIcon}
-            <input class="search-input" id="dbSearch" type="text" placeholder="Search by name, number, sponsor, or movie..." value="${esc(dbQuery)}">
-          </div>
-          <div class="filter-chips" id="dbFilterChips">
-            <button class="filter-chip ${dbMovie === '' ? 'active' : ''}" data-movie="">All</button>
-            <button class="filter-chip ${dbMovie === 'Cars' ? 'active' : ''}" data-movie="Cars">Cars</button>
-            <button class="filter-chip ${dbMovie === 'Cars 2' ? 'active' : ''}" data-movie="Cars 2">Cars 2</button>
-            <button class="filter-chip ${dbMovie === 'Cars 3' ? 'active' : ''}" data-movie="Cars 3">Cars 3</button>
-            <button class="filter-chip ${dbMovie === 'COTR' ? 'active' : ''}" data-movie="COTR">COTR</button>
-          </div>
-        </div>
-
-        <div class="results-count" id="dbResultsCount"></div>
-        <div id="dbGridContainer"></div>
-      </div>`;
-
-    // Wire search — only once
-    const searchInput = document.getElementById('dbSearch');
-    let debounce;
-    searchInput.addEventListener('input', () => {
-      clearTimeout(debounce);
-      debounce = setTimeout(() => {
-        dbQuery = searchInput.value;
-        updateDatabaseGrid(appEl);
-      }, 250);
-    });
-
-    // Wire movie filters — only once
-    document.getElementById('dbFilterChips').addEventListener('click', (e) => {
-      const chip = e.target.closest('.filter-chip[data-movie]');
-      if (!chip) return;
-      dbMovie = chip.dataset.movie;
-      // Update active state
-      document.querySelectorAll('#dbFilterChips .filter-chip').forEach(c => c.classList.toggle('active', c.dataset.movie === dbMovie));
-      updateDatabaseGrid(appEl);
-    });
-  }
-
-  updateDatabaseGrid(appEl);
+  const update = () => updateDatabaseGrid(appEl);
+  const onSearch = debounced(update);
+  appEl.querySelector('#dbSearch').addEventListener('input', (e) => { dbQuery = e.target.value; onSearch(); });
+  appEl.querySelector('#dbMovies').addEventListener('click', (e) => {
+    const chip = e.target.closest('[data-movie]');
+    if (!chip) return;
+    dbMovie = chip.dataset.movie;
+    appEl.querySelectorAll('[data-movie]').forEach(c => c.setAttribute('aria-pressed', c === chip));
+    update();
+  });
+  update();
 }
 
 function updateDatabaseGrid(appEl) {
-  const allCars  = getAllCharacters();
-  const filtered = searchCars(allCars, dbQuery, dbMovie);
+  const grid = appEl.querySelector('#dbGrid');
+  if (!grid) return;
+  const all   = getAllCharacters();
+  const found = searchCars(all, dbQuery, dbMovie);
+  appEl.querySelector('#dbCount').textContent =
+    found.length === all.length ? plural(all.length, 'character') : `${found.length} of ${plural(all.length, 'character')}`;
 
-  const countEl     = document.getElementById('dbResultsCount');
-  const containerEl = document.getElementById('dbGridContainer');
-  if (!countEl || !containerEl) return;
-
-  countEl.textContent = `${filtered.length} result${filtered.length !== 1 ? 's' : ''}`;
-
-  containerEl.innerHTML = `
-    <div class="cars-grid" id="carsGrid">
-      ${filtered.map(car => {
-        const cnt = getCarCount(car.id);
-        return `
-        <div class="car-card" data-id="${esc(car.id)}">
-          <div class="car-card-image" data-nav="${esc(car.id)}">
-            ${car.number ? `<span class="car-card-number">#${esc(car.number)}</span>` : ''}
-            ${carImageHTML(car)}
-          </div>
-          <div class="car-card-body" data-nav="${esc(car.id)}">
-            <div class="car-card-name">${esc(car.name)}</div>
-            ${car.sponsor ? `<div class="car-card-sponsor">${esc(car.sponsor)}</div>` : ''}
-            <div class="movie-tags">${movieTagsHTML(car.movies)}</div>
-          </div>
-          <div class="car-card-tracker">
-            <span class="tracker-inline ${cnt.large > 0 ? 'has-items' : ''}">L: ${cnt.large}</span>
-            <span class="tracker-inline ${cnt.mini > 0 ? 'has-items' : ''}">M: ${cnt.mini}</span>
-          </div>
-        </div>`;
-      }).join('')}
-    </div>
-    ${filtered.length === 0 ? `
-      <div class="empty-state">
-        <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/><path d="m8 11h6"/></svg>
-        <h3>No cars found</h3>
-        <p>Try a different search or filter.</p>
-      </div>` : ''}`;
-
-  // Wire card clicks
-  containerEl.querySelectorAll('[data-nav]').forEach(el => {
-    el.addEventListener('click', () => navigate(`#/bio/${el.dataset.nav}`));
-  });
-
-  wireAddCarButtons(containerEl);
+  grid.innerHTML = found.length ? `<div class="cars-grid">${found.map(car => {
+    const n = getCarCount(car.id);
+    return `
+      <a class="car-card ${n.large + n.mini ? 'is-owned' : ''}" href="#/bio/${esc(car.id)}">
+        <div class="photo-well">${carImageHTML(car)}${car.number ? `<span class="number-tag">#${esc(car.number)}</span>` : ''}</div>
+        <div class="car-card-body">
+          <h2>${esc(car.name)}</h2>
+          ${car.sponsor ? `<p>${esc(car.sponsor)}</p>` : ''}
+          <div class="movie-tags">${movieTagsHTML(car.movies)}</div>
+        </div>
+        <div class="car-card-count"><span class="${n.large ? 'on' : ''}">L: ${n.large}</span><span class="${n.mini ? 'on' : ''}">M: ${n.mini}</span></div>
+      </a>`;
+  }).join('')}</div>` : emptyHTML('No cars found', 'Try a different search or movie.');
 }
 
-// ── Bio View ──────────────────────────────────────────────────
-async function renderBio(appEl, id) {
+// ── Character profile ─────────────────────────────────────────
+function renderBio(appEl, id) {
   const char = getCharacter(id);
   if (!char) { navigate('#/database'); return; }
+  const gallery = resolveGallery(char);
+  drawBio(appEl, char, gallery);
 
-  const cnt = getCarCount(char.id);
-  const allChars = getAllCharacters();
-
-  // Build gallery: Supabase remote images + local legacy images
-  let galleryUrls = resolveGallery(char);
-
-  // Also fetch any images from Supabase that aren't in the character data yet
-  if (isSupabaseReady()) {
-    try {
-      const remoteUrls = await listImages(char.id);
-      for (const url of remoteUrls) {
-        if (!galleryUrls.includes(url)) galleryUrls.push(url);
-      }
-    } catch (e) { console.warn('Could not fetch remote gallery:', e); }
-  }
-
-  const hasGallery = galleryUrls.length > 0;
-
-  appEl.innerHTML = `
-    <div class="bio-page">
-      <div style="margin-bottom:20px">
-        <a href="#/database" class="btn btn-sm btn-ghost">&larr; Back to Database</a>
-      </div>
-
-      <div class="bio-header">
-        <div class="bio-image-wrap">
-          ${carImageHTML(char)}
-        </div>
-        <div class="bio-meta">
-          ${char.number ? `<span class="bio-number-badge">#${esc(char.number)}</span>` : ''}
-          <h1 class="bio-name">${esc(char.name)}</h1>
-          ${char.sponsor ? `<div class="bio-sponsor">${esc(char.sponsor)}</div>` : ''}
-          <div class="bio-movies-select">
-            ${['Cars','Cars 2','Cars 3','COTR'].map(m => {
-              const active = (char.movies || []).includes(m);
-              const n = m === 'Cars' ? 1 : m === 'Cars 2' ? 2 : m === 'Cars 3' ? 3 : 4;
-              return `<button class="movie-chip movie-tag-${n} ${active ? 'active' : ''}" data-movie="${esc(m)}">${esc(m)}</button>`;
-            }).join('')}
-          </div>
-
-          <div class="bio-tracker-box mt-2">
-            <h4>My Collection</h4>
-            <div class="bio-tracker-row">
-              <span class="bio-tracker-label">Large Die-cast</span>
-              <div class="tracker-controls">
-                <span class="tracker-count ${cnt.large > 0 ? 'has-items' : ''}">${cnt.large}</span>
-                <button class="btn-icon btn-icon-add" data-add-car="${esc(char.id)}" data-add-type="large">+</button>
-              </div>
-            </div>
-            <div class="bio-tracker-row">
-              <span class="bio-tracker-label">Mini Die-cast</span>
-              <div class="tracker-controls">
-                <span class="tracker-count ${cnt.mini > 0 ? 'has-items' : ''}">${cnt.mini}</span>
-                <button class="btn-icon btn-icon-add" data-add-car="${esc(char.id)}" data-add-type="mini">+</button>
-              </div>
-            </div>
-          </div>
-
-          <a href="#/edit/${esc(char.id)}" class="btn btn-secondary btn-sm bio-edit-btn">Edit Character</a>
-          ${char.isCustom ? `<button class="btn btn-danger btn-sm mt-1" id="deleteCharBtn" style="width:100%">Delete Character</button>` : ''}
-        </div>
-      </div>
-
-      <div class="bio-section">
-        <h3>Photo Gallery</h3>
-        <div class="gallery-grid" id="galleryGrid">
-          ${hasGallery ? galleryUrls.map((url, i) => {
-            const isProfile = resolveImage(char) === url;
-            return `
-            <div class="gallery-item ${isProfile ? 'is-profile' : ''}" data-gallery-idx="${i}">
-              <img src="${esc(url)}" alt="" loading="lazy">
-              ${isProfile ? '<span class="gallery-profile-badge">Profile</span>' : ''}
-              <div class="gallery-item-actions">
-                ${!isProfile ? `<button class="gallery-set-profile" data-gallery-url="${esc(url)}" title="Set as profile picture">&#9733;</button>` : ''}
-                <button class="gallery-delete" data-gallery-url="${esc(url)}" title="Delete photo">&times;</button>
-              </div>
-            </div>`;
-          }).join('') : '<div class="gallery-empty">No photos yet. Add one below!</div>'}
-        </div>
-        <div class="gallery-actions">
-          <button class="btn btn-sm btn-primary" id="bioUploadBtn">${uploadIconSVG} Upload Photo</button>
-          <button class="btn btn-sm btn-accent" id="bioCameraBtn">${cameraIconSVG} Take Photo</button>
-          <input type="file" accept="image/*" id="bioFileInput" hidden>
-          <input type="file" accept="image/*" capture="environment" id="bioCameraInput" hidden>
-        </div>
-      </div>
-
-      ${char.bio ? `
-      <div class="bio-section">
-        <h3>Background</h3>
-        <p class="bio-text">${esc(char.bio)}</p>
-      </div>` : ''}
-
-      ${char.friends && char.friends.length > 0 ? `
-      <div class="bio-section">
-        <h3>Friends</h3>
-        <div class="friends-list">
-          ${char.friends.map(f => {
-            const friend = allChars.find(c => c.name === f);
-            if (friend) return `<a class="friend-chip" href="#/bio/${esc(friend.id)}">${esc(f)}</a>`;
-            return `<span class="friend-chip">${esc(f)}</span>`;
-          }).join('')}
-        </div>
-      </div>` : ''}
-
-      ${char.quotes && char.quotes.length > 0 ? `
-      <div class="bio-section">
-        <h3>Famous Lines</h3>
-        <div class="quotes-list">
-          ${char.quotes.map(q => `<div class="quote-item">${esc(q)}</div>`).join('')}
-        </div>
-      </div>` : ''}
-
-      ${(() => {
-        const items = getCarItems(char.id);
-        const largeItems = items.filter(i => i.type === 'large');
-        const miniItems  = items.filter(i => i.type === 'mini');
-        if (items.length === 0) return '';
-
-        const ownedLarge = largeItems.filter(i => i.status !== 'unpurchased').length;
-        const ownedMini  = miniItems.filter(i => i.status !== 'unpurchased').length;
-
-        function modelRowHTML(item, charId) {
-          const isWish = item.status === 'unpurchased';
-          return `
-          <div class="model-row ${isWish ? 'model-row-wish' : ''}">
-            <div class="model-row-photo-wrap">
-              ${item.photo
-                ? `<img class="model-row-photo" src="${esc(item.photo)}" alt="" loading="lazy" decoding="async">`
-                : `<div class="model-row-no-photo"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg></div>`}
-              <button class="model-row-change-photo" data-car-id="${esc(charId)}" data-item-id="${esc(item.id)}" title="Change photo">&#128247;</button>
-              <input type="file" accept="image/*" class="model-row-file-input" hidden>
-              <input type="file" accept="image/*" capture="environment" class="model-row-camera-input" hidden>
-            </div>
-            <div class="model-row-info">
-              <span class="model-row-name">${esc(item.name)}</span>
-              <span class="model-row-status ${isWish ? 'status-wish' : 'status-owned'}">${isWish ? 'Wishlist' : 'Owned'}</span>
-            </div>
-            <div class="model-row-actions">
-              ${isWish
-                ? `<button class="model-row-mark-owned" data-car-id="${esc(charId)}" data-item-id="${esc(item.id)}" title="Mark as owned">&#10003; Own it</button>`
-                : `<button class="model-row-mark-wish" data-car-id="${esc(charId)}" data-item-id="${esc(item.id)}" title="Move to wishlist">&#9733; Wishlist</button>`}
-              <button class="model-row-delete" data-car-id="${esc(charId)}" data-item-id="${esc(item.id)}" title="Delete">&times;</button>
-            </div>
-          </div>`;
-        }
-
-        return `
-      <div class="bio-section">
-        <h3>Tracked Models</h3>
-        ${largeItems.length > 0 ? `
-        <div class="model-group-header">
-          <span>Large Die-casts</span>
-          <span class="model-group-count">${ownedLarge} owned${largeItems.length > ownedLarge ? ` · ${largeItems.length - ownedLarge} wishlist` : ''}</span>
-        </div>
-        <div class="model-list">
-          ${largeItems.map(item => modelRowHTML(item, char.id)).join('')}
-        </div>` : ''}
-        ${miniItems.length > 0 ? `
-        <div class="model-group-header" style="${largeItems.length > 0 ? 'margin-top:16px' : ''}">
-          <span>Mini Die-casts</span>
-          <span class="model-group-count">${ownedMini} owned${miniItems.length > ownedMini ? ` · ${miniItems.length - ownedMini} wishlist` : ''}</span>
-        </div>
-        <div class="model-list">
-          ${miniItems.map(item => modelRowHTML(item, char.id)).join('')}
-        </div>` : ''}
-      </div>`;
-      })()}
-    </div>`;
-
-  wireAddCarButtons(appEl);
-
-  // Movie selection chips
-  appEl.querySelectorAll('.movie-chip').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const movie = btn.dataset.movie;
-      const updated = getCharacter(id);
-      if (!updated.movies) updated.movies = [];
-      if (updated.movies.includes(movie)) {
-        updated.movies = updated.movies.filter(m => m !== movie);
-      } else {
-        updated.movies.push(movie);
-      }
-      saveCharacter(updated);
-      btn.classList.toggle('active');
-    });
-  });
-
-  // Remove tracked items (old tile style, kept for safety)
-  appEl.querySelectorAll('.tracked-tile-remove').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const carId  = btn.dataset.removeCar;
-      const itemId = btn.dataset.removeId;
-      if (confirm('Remove this car from your collection?')) {
-        removeCarItem(carId, itemId);
-        renderBio(appEl, id);
-      }
-    });
-  });
-
-  // Delete model row
-  appEl.querySelectorAll('.model-row-delete').forEach(btn => {
-    btn.addEventListener('click', () => {
-      if (confirm('Remove this die-cast?')) {
-        removeCarItem(btn.dataset.carId, btn.dataset.itemId);
-        renderBio(appEl, id);
-      }
-    });
-  });
-
-  // Mark wishlist → owned
-  appEl.querySelectorAll('.model-row-mark-owned').forEach(btn => {
-    btn.addEventListener('click', () => {
-      updateItemStatus(btn.dataset.carId, btn.dataset.itemId, 'owned');
-      renderBio(appEl, id);
-    });
-  });
-
-  // Mark owned → wishlist
-  appEl.querySelectorAll('.model-row-mark-wish').forEach(btn => {
-    btn.addEventListener('click', () => {
-      updateItemStatus(btn.dataset.carId, btn.dataset.itemId, 'unpurchased');
-      renderBio(appEl, id);
-    });
-  });
-
-  // Change photo on a model row
-  appEl.querySelectorAll('.model-row-change-photo').forEach(btn => {
-    const row       = btn.closest('.model-row');
-    const fileInput = row.querySelector('.model-row-file-input');
-    const camInput  = row.querySelector('.model-row-camera-input');
-    const carId     = btn.dataset.carId;
-    const itemId    = btn.dataset.itemId;
-
-    // Show a small popover with upload/camera options
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      // Remove any existing popover
-      document.querySelectorAll('.photo-popover').forEach(p => p.remove());
-      const pop = document.createElement('div');
-      pop.className = 'photo-popover';
-      pop.innerHTML = `
-        <button class="photo-pop-btn" id="popUpload">&#128190; Upload</button>
-        <button class="photo-pop-btn" id="popCamera">&#128247; Camera</button>`;
-      btn.after(pop);
-      pop.querySelector('#popUpload').addEventListener('click', (e) => { e.stopPropagation(); fileInput.click(); pop.remove(); });
-      pop.querySelector('#popCamera').addEventListener('click', (e) => { e.stopPropagation(); camInput.click(); pop.remove(); });
-      // Close on outside click
-      setTimeout(() => document.addEventListener('click', () => pop.remove(), { once: true }), 0);
-    });
-
-    async function onPhotoFile(file) {
-      showSpinner('Uploading...');
-      const url = await handlePhotoUpload(file, carId);
-      if (url) {
-        updateItemPhoto(carId, itemId, url);
-        // Also add to character gallery
-        const updated = getCharacter(carId);
-        if (updated) {
-          if (!updated.images) updated.images = [];
-          if (!updated.images.includes(url)) updated.images.push(url);
-          saveCharacter(updated);
-        }
-      }
-      hideSpinner();
-      renderBio(appEl, id);
-    }
-
-    fileInput.addEventListener('change', () => { if (fileInput.files[0]) onPhotoFile(fileInput.files[0]); });
-    camInput.addEventListener('change',  () => { if (camInput.files[0])  onPhotoFile(camInput.files[0]); });
-  });
-
-  // Gallery lightbox
-  appEl.querySelectorAll('.gallery-item[data-gallery-idx]').forEach(item => {
-    item.addEventListener('click', (e) => {
-      if (e.target.closest('.gallery-delete')) return;
-      openLightbox(galleryUrls, parseInt(item.dataset.galleryIdx));
-    });
-  });
-
-  // Set as profile picture
-  appEl.querySelectorAll('.gallery-set-profile').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const url = btn.dataset.galleryUrl;
-      const updated = getCharacter(id);
-      updated.profileImage = url;
-      saveCharacter(updated);
-      renderBio(appEl, id);
-    });
-  });
-
-  // Gallery delete
-  appEl.querySelectorAll('.gallery-delete').forEach(btn => {
-    btn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      const url = btn.dataset.galleryUrl;
-      if (!confirm('Delete this photo?')) return;
-      showSpinner('Deleting...');
-      await deleteRemoteImage(url);
-      // Also remove from character's images array and clear profile if needed
-      const updated = getCharacter(id);
-      if (updated.images && updated.images.includes(url)) {
-        updated.images = updated.images.filter(u => u !== url);
-      }
-      if (updated.profileImage === url) {
-        updated.profileImage = '';
-      }
-      saveCharacter(updated);
-      hideSpinner();
-      renderBio(appEl, id);
-    });
-  });
-
-  // Upload photo button
-  const bioFileInput   = document.getElementById('bioFileInput');
-  const bioCameraInput = document.getElementById('bioCameraInput');
-
-  document.getElementById('bioUploadBtn').addEventListener('click', () => bioFileInput.click());
-  document.getElementById('bioCameraBtn').addEventListener('click', () => bioCameraInput.click());
-
-  async function onBioPhotoSelected(file) {
-    const url = await handlePhotoUpload(file, char.id);
-    if (url) {
-      // Save URL to character's images array
-      const updated = getCharacter(char.id);
-      if (!updated.images) updated.images = [];
-      updated.images.push(url);
-      saveCharacter(updated);
-      renderBio(appEl, id);
-    }
-  }
-
-  bioFileInput.addEventListener('change', () => { if (bioFileInput.files[0]) onBioPhotoSelected(bioFileInput.files[0]); });
-  bioCameraInput.addEventListener('change', () => { if (bioCameraInput.files[0]) onBioPhotoSelected(bioCameraInput.files[0]); });
-
-  // Delete character
-  const delBtn = document.getElementById('deleteCharBtn');
-  if (delBtn) {
-    delBtn.addEventListener('click', () => {
-      if (confirm(`Delete "${char.name}"? This cannot be undone.`)) {
-        deleteCharacter(char.id);
-        navigate('#/database');
-      }
-    });
-  }
+  // Photos that are in storage but not in the character's record yet
+  if (!isSupabaseReady()) return;
+  const route = currentRoute();
+  listImages(id).then(urls => {
+    const extra = urls.filter(u => !gallery.includes(u));
+    if (extra.length && currentRoute() === route) drawGallery(appEl, id, [...gallery, ...extra]);
+  }).catch(err => console.warn('Could not fetch remote gallery:', err));
 }
 
-// ── Collection View ───────────────────────────────────────────
+function modelRowHTML(item) {
+  const wish = isWish(item);
+  return `
+    <li class="model ${wish ? 'is-wish' : 'is-owned'}" data-item="${esc(item.id)}">
+      <button class="model-photo" data-act="photo" aria-label="${item.photo ? 'Change' : 'Add'} photo of ${esc(item.name)}">
+        ${item.photo ? `<img src="${esc(item.photo)}" alt="" loading="lazy" decoding="async">` : icons.camera}
+      </button>
+      <div class="model-name"><strong>${esc(item.name)}</strong>${statusPill(wish ? 'wish' : 'owned')}</div>
+      <button class="btn ${wish ? 'btn-green' : 'btn-quiet'} btn-small" data-act="status">${wish ? 'We got it' : 'Move to wishlist'}</button>
+      <button class="icon-btn" data-act="remove" aria-label="Remove ${esc(item.name)}">${icons.close}</button>
+    </li>`;
+}
+
+function modelGroupHTML(title, type, items) {
+  const wish = items.filter(isWish).length;
+  return `
+    <div class="model-group">
+      <div class="model-group-head">
+        <h3>${title}</h3><span>${items.length - wish} owned${wish ? `, ${wish} wishlist` : ''}</span>
+        <button class="btn btn-quiet btn-small" data-add="${type}">${icons.plus}Add ${type}</button>
+      </div>
+      ${items.length ? `<ul class="models">${items.map(modelRowHTML).join('')}</ul>` : ''}
+    </div>`;
+}
+
+function drawBio(appEl, char, gallery) {
+  const all   = getAllCharacters();
+  const items = getCarItems(char.id);
+  const id    = char.id;
+
+  appEl.innerHTML = `
+    <div class="page page-mid">
+      <a class="back" href="#/database">${icons.back}Database</a>
+
+      <header class="bio-head">
+        <div class="photo-well bio-photo">${carImageHTML(char)}</div>
+        <div>
+          ${char.number ? `<span class="bio-number">#${esc(char.number)}</span>` : ''}
+          <h1>${esc(char.name)}</h1>
+          ${char.sponsor ? `<p>${esc(char.sponsor)}</p>` : ''}
+          <div class="chips" role="group" aria-label="Appears in">
+            ${MOVIES.map(m => `<button class="chip ${movieClass(m)}" data-movie="${m}" aria-pressed="${char.movies.includes(m)}">${m}</button>`).join('')}
+          </div>
+        </div>
+      </header>
+
+      <section class="panel" id="models">
+        <h2>My models</h2>
+        ${modelGroupHTML('Large', 'large', items.filter(i => i.type !== 'mini'))}
+        ${modelGroupHTML('Mini', 'mini', items.filter(i => i.type === 'mini'))}
+      </section>
+
+      <section class="panel" id="gallery"></section>
+
+      ${char.bio ? `<section class="panel"><h2>Background</h2><p>${esc(char.bio)}</p></section>` : ''}
+
+      ${char.friends?.length ? `<section class="panel"><h2>Friends</h2><div class="chips">
+        ${char.friends.map(f => {
+          const friend = all.find(c => c.name === f);
+          return friend ? `<a class="chip" href="#/bio/${esc(friend.id)}">${esc(f)}</a>` : `<span class="chip chip-plain">${esc(f)}</span>`;
+        }).join('')}</div></section>` : ''}
+
+      ${char.quotes?.length ? `<section class="panel"><h2>Famous lines</h2>${char.quotes.map(q => `<blockquote>${esc(q)}</blockquote>`).join('')}</section>` : ''}
+
+      <div class="actions actions-start">
+        <a class="btn btn-quiet" href="#/edit/${esc(id)}">Edit character</a>
+        ${char.isCustom ? '<button class="btn btn-danger" id="deleteChar">Delete character</button>' : ''}
+      </div>
+    </div>`;
+
+  drawGallery(appEl, id, gallery);
+
+  appEl.querySelectorAll('.bio-head [data-movie]').forEach(btn => btn.addEventListener('click', () => {
+    const c  = getCharacter(id);
+    const on = !c.movies.includes(btn.dataset.movie);
+    saveCharacter({ ...c, movies: on ? [...c.movies, btn.dataset.movie] : c.movies.filter(m => m !== btn.dataset.movie) });
+    btn.setAttribute('aria-pressed', on);
+  }));
+
+  appEl.querySelectorAll('[data-add]').forEach(b => b.addEventListener('click', () => openAddItem(id, b.dataset.add)));
+
+  appEl.querySelector('#models').addEventListener('click', (e) => {
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (!act) return;
+    const item = getCarItems(id).find(i => i.id === e.target.closest('[data-item]').dataset.item);
+    if (!item) return;
+    if (act === 'photo') changeItemPhoto(id, item);
+    if (act === 'status') {
+      updateItemStatus(id, item.id, isWish(item) ? 'owned' : 'unpurchased');
+      refresh();
+    }
+    if (act === 'remove' && confirm(`Remove ${item.name}?`)) {
+      removeCarItem(id, item.id);
+      refresh();
+    }
+  });
+
+  appEl.querySelector('#deleteChar')?.addEventListener('click', () => {
+    const count = getCarItems(id).length;
+    if (!confirm(`Delete ${char.name}${count ? ` and the ${plural(count, 'model')} logged for it` : ''}? This can’t be undone.`)) return;
+    deleteCharacter(id);
+    navigate('#/database');
+  });
+}
+
+function changeItemPhoto(charId, item) {
+  const dlg = openDialog(`
+    <div class="stack">
+      <h2>${esc(item.name)}</h2>
+      ${item.photo ? `<img class="form-preview" src="${esc(item.photo)}" alt="${esc(item.name)}">` : ''}
+      ${photoPickerHTML(item.photo ? { camera: 'Take a new photo', upload: 'Choose a new photo' } : { camera: 'Take photo', upload: 'Choose photo' })}
+      <div class="actions"><button class="btn btn-quiet" data-close>Close</button></div>
+    </div>`);
+  wirePhotoPicker(dlg, async (file) => {
+    dlg.close();
+    const url = await uploadPhoto(file, charId);
+    if (!url) return;
+    updateItemPhoto(charId, item.id, url);
+    addToGallery(charId, url);
+    refresh();
+  });
+}
+
+function drawGallery(appEl, id, urls) {
+  const el = appEl.querySelector('#gallery');
+  if (!el) return;
+  const profile = resolveImage(getCharacter(id));
+  el.innerHTML = `
+    <h2>Photos</h2>
+    ${urls.length ? `<div class="gallery">${urls.map((url, i) => `
+      <figure class="${url === profile ? 'is-profile' : ''}">
+        <button class="gallery-open" data-open="${i}" aria-label="Open photo ${i + 1}"><img src="${esc(url)}" alt="" loading="lazy"></button>
+        <figcaption>
+          ${url === profile ? '<span>Profile photo</span>' : `<button class="link-btn" data-profile="${i}">Use as profile</button>`}
+          <button class="icon-btn" data-delete="${i}" aria-label="Delete photo ${i + 1}">${icons.close}</button>
+        </figcaption>
+      </figure>`).join('')}</div>` : '<p class="hint">No photos yet.</p>'}
+    ${photoPickerHTML({ camera: 'Take photo', upload: 'Upload photo' })}`;
+
+  wirePhotoPicker(el, async (file) => {
+    const url = await uploadPhoto(file, id);
+    if (!url) return;
+    addToGallery(id, url);
+    refresh();
+  });
+  el.querySelectorAll('[data-open]').forEach(b => b.addEventListener('click', () => openLightbox(urls, Number(b.dataset.open))));
+  el.querySelectorAll('[data-profile]').forEach(b => b.addEventListener('click', () => {
+    saveCharacter({ ...getCharacter(id), profileImage: urls[b.dataset.profile] });
+    refresh();
+  }));
+  el.querySelectorAll('[data-delete]').forEach(b => b.addEventListener('click', async () => {
+    const url  = urls[b.dataset.delete];
+    const used = getCarItems(id).filter(i => i.photo === url);
+    if (!confirm(used.length ? `Delete this photo? It’s also the photo for ${used.map(i => i.name).join(', ')}.` : 'Delete this photo?')) return;
+    showSpinner('Deleting…');
+    await deleteRemoteImage(url);
+    const c = getCharacter(id);
+    saveCharacter({
+      ...c,
+      images: c.images.filter(u => u !== url),
+      profileImage: c.profileImage === url ? '' : c.profileImage,
+      image: c.image === url ? '' : c.image,
+    });
+    used.forEach(i => updateItemPhoto(id, i.id, ''));
+    hideSpinner();
+    refresh();
+  }));
+}
+
+// ── Collection ────────────────────────────────────────────────
 let collShowAll = true;
 
 function renderCollection(appEl) {
-  const allCars = sortCars(getAllCharacters());
-  const display = collShowAll ? allCars : allCars.filter(c => {
-    const cnt = getCarCount(c.id);
-    return cnt.large > 0 || cnt.mini > 0;
-  });
-  const stats = getStats(allCars.length);
+  const chars = sortCars(getAllCharacters());
+  const stats = getStats(chars);
+  const cards = chars.map(car => ({ car, n: getCarCount(car.id) }))
+    .filter(({ n }) => collShowAll || n.large + n.mini > 0);
 
   appEl.innerHTML = `
     <div class="page">
-      <div class="stripe-header">
-        <h2>My Collection</h2>
-        <p>All cars sorted by number, then name</p>
-      </div>
-
-      <div class="collection-controls">
-        <button class="btn btn-sm ${collShowAll ? 'btn-primary' : 'btn-ghost'}" id="showAll">Show All</button>
-        <button class="btn btn-sm ${!collShowAll ? 'btn-primary' : 'btn-ghost'}" id="showOwned">Owned Only</button>
-        <span class="text-muted" style="margin-left:auto;font-size:0.85rem">${stats.uniqueOwned} of ${stats.total} owned</span>
-      </div>
-
-      <div class="collection-grid-wrap">
-        <div class="collection-grid">
-            ${display.map(car => {
-              const cnt = getCarCount(car.id);
-              const owned = cnt.large > 0 || cnt.mini > 0;
-              const src = resolveImage(car);
-              return `
-              <div class="collection-card ${owned ? 'owned' : ''}" data-nav="${esc(car.id)}">
-                <div class="collection-card-thumb">
-                  ${src ? `<img class="thumb-img" src="${esc(src)}" alt="" loading="lazy" decoding="async" onerror="this.style.display='none'">` :
-                    `<div style="width:48px;height:36px;background:${esc(car.color || '#ccc')};border-radius:4px"></div>`}
-                </div>
-                <div class="collection-card-info">
-                  <div class="collection-card-name">${esc(car.name)}</div>
-                  <div class="collection-card-sub">${car.number ? '#' + esc(car.number) : ''} ${car.sponsor ? '· ' + esc(car.sponsor) : ''}</div>
-                </div>
-                <div class="collection-card-counts">
-                  <span class="count-badge ${cnt.large > 0 ? 'has-items' : ''}" title="Large">${cnt.large}L</span>
-                  <span class="count-badge ${cnt.mini > 0 ? 'has-items' : ''}" title="Mini">${cnt.mini}M</span>
-                </div>
-              </div>`;
-            }).join('')}
-        </div>
-        <div class="collection-footer">
-          <div>Total Large: <span>${stats.totalLarge}</span></div>
-          <div>Total Mini: <span>${stats.totalMini}</span></div>
-          <div>Unique Owned: <span>${stats.uniqueOwned} / ${stats.total}</span></div>
-        </div>
-      </div>
+      <header class="page-head"><h1>Collection</h1>
+        <p>${stats.uniqueOwned} of ${stats.total} characters, ${stats.totalLarge} large and ${stats.totalMini} mini</p></header>
+      <div class="toolbar"><div class="chips" role="group" aria-label="Show">
+        <button class="chip" data-all="1" aria-pressed="${collShowAll}">Everyone</button>
+        <button class="chip" data-all="" aria-pressed="${!collShowAll}">Owned only</button>
+      </div></div>
+      ${cards.length ? `<div class="collection-grid">${cards.map(({ car, n }) => `
+        <a class="collection-card ${n.large + n.mini ? 'owned' : ''}" href="#/bio/${esc(car.id)}">
+          <span class="choice-img">${carImageHTML(car)}</span>
+          <span class="grow"><strong>${esc(car.name)}</strong><small>${[car.number && `#${car.number}`, car.sponsor].filter(Boolean).map(esc).join(', ')}</small></span>
+          <span class="count ${n.large ? 'on' : ''}" title="Large">${n.large}L</span>
+          <span class="count ${n.mini ? 'on' : ''}" title="Mini">${n.mini}M</span>
+        </a>`).join('')}</div>` : emptyHTML('Nothing owned yet', 'Scan a car or add a model from a character’s page.')}
     </div>`;
 
-  document.getElementById('showAll').addEventListener('click', () => { collShowAll = true; renderCollection(appEl); });
-  document.getElementById('showOwned').addEventListener('click', () => { collShowAll = false; renderCollection(appEl); });
-
-  appEl.querySelectorAll('[data-nav]').forEach(el => {
-    el.addEventListener('click', () => navigate(`#/bio/${el.dataset.nav}`));
-  });
+  appEl.querySelectorAll('[data-all]').forEach(b => b.addEventListener('click', () => {
+    collShowAll = !!b.dataset.all;
+    refresh();
+  }));
 }
 
-// ── Add / Edit View ───────────────────────────────────────────
+// ── Add / edit a character ────────────────────────────────────
 function renderAddEdit(appEl, editId) {
-  const isEdit = !!editId;
-  const char = isEdit ? getCharacter(editId) : null;
-  if (isEdit && !char) { navigate('#/database'); return; }
-
-  const f = char || { name: '', number: '', sponsor: '', movies: [], bio: '', friends: [], quotes: [], color: '#c1272d', image: '' };
-  const imgSrc = char ? resolveImage(char) : null;
+  const char = editId ? getCharacter(editId) : null;
+  if (editId && !char) { navigate('#/database'); return; }
+  const f    = char || { name: '', movies: [], color: '#c1272d' };
+  const back = char ? `#/bio/${esc(editId)}` : '#/database';
+  const img  = char && resolveImage(char);
+  let file   = null;
 
   appEl.innerHTML = `
-    <div class="form-page">
-      <div style="margin-bottom:20px">
-        <a href="${isEdit ? `#/bio/${esc(editId)}` : '#/database'}" class="btn btn-sm btn-ghost">&larr; ${isEdit ? 'Back to Bio' : 'Back to Database'}</a>
-      </div>
-
-      <div class="stripe-header">
-        <h2>${isEdit ? 'Edit' : 'Add New'} Character</h2>
-      </div>
-
-      <form id="charForm">
-        <div class="form-group">
-          <label for="fName">Name *</label>
-          <input class="form-control" id="fName" type="text" value="${esc(f.name)}" required placeholder="e.g. Lightning McQueen">
+    <div class="page page-narrow">
+      <a class="back" href="${back}">${icons.back}${char ? esc(char.name) : 'Database'}</a>
+      <header class="page-head"><h1>${char ? 'Edit character' : 'Add a character'}</h1>
+        ${char ? '' : '<p>Have the car with you? <a href="#/scan">Scan it</a> and the details fill in for you.</p>'}</header>
+      <form class="panel stack" id="charForm">
+        <label class="field"><span>Name</span><input class="input" name="name" value="${esc(f.name)}" placeholder="e.g. Lightning McQueen" required></label>
+        <div class="two">
+          <label class="field"><span>Racing number</span><input class="input" name="number" value="${esc(f.number)}" placeholder="e.g. 95"></label>
+          <label class="field"><span>Sponsor or team</span><input class="input" name="sponsor" value="${esc(f.sponsor)}" placeholder="e.g. Rust-eze"></label>
         </div>
-
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">
-          <div class="form-group">
-            <label for="fNumber">Racing Number</label>
-            <input class="form-control" id="fNumber" type="text" value="${esc(f.number || '')}" placeholder="e.g. 95">
-          </div>
-          <div class="form-group">
-            <label for="fSponsor">Sponsor / Team</label>
-            <input class="form-control" id="fSponsor" type="text" value="${esc(f.sponsor || '')}" placeholder="e.g. Rust-eze">
-          </div>
+        <fieldset class="field"><legend>Appears in</legend><div class="chips">
+          ${MOVIES.map(m => `<label class="check-chip"><input type="checkbox" name="movies" value="${m}" ${f.movies.includes(m) ? 'checked' : ''}><span>${m}</span></label>`).join('')}
+        </div></fieldset>
+        <div class="field"><span>Photo</span>
+          <img class="form-preview" id="charPreview" alt="Character photo" ${img ? `src="${esc(img)}"` : 'hidden'}>
+          ${photoPickerHTML({ camera: 'Take photo', upload: 'Choose photo' })}
         </div>
-
-        <div class="form-group">
-          <label>Movies</label>
-          <div class="checkbox-group">
-            <label class="checkbox-label"><input type="checkbox" name="movies" value="Cars" ${f.movies.includes('Cars') ? 'checked' : ''}> Cars</label>
-            <label class="checkbox-label"><input type="checkbox" name="movies" value="Cars 2" ${f.movies.includes('Cars 2') ? 'checked' : ''}> Cars 2</label>
-            <label class="checkbox-label"><input type="checkbox" name="movies" value="COTR" ${f.movies.includes('COTR') ? 'checked' : ''}> COTR</label>
-            <label class="checkbox-label"><input type="checkbox" name="movies" value="Cars 3" ${f.movies.includes('Cars 3') ? 'checked' : ''}> Cars 3</label>
-          </div>
-        </div>
-
-        <div class="form-group">
-          <label for="fBio">Bio / Background</label>
-          <textarea class="form-control" id="fBio" rows="4" placeholder="Tell us about this character...">${esc(f.bio || '')}</textarea>
-        </div>
-
-        <div class="form-group">
-          <label for="fFriends">Friends</label>
-          <input class="form-control" id="fFriends" type="text" value="${esc((f.friends || []).join(', '))}" placeholder="Comma separated: Mater, Sally Carrera">
-          <div class="form-hint">Separate names with commas</div>
-        </div>
-
-        <div class="form-group">
-          <label for="fQuotes">Famous Lines</label>
-          <textarea class="form-control" id="fQuotes" rows="3" placeholder="One quote per line">${esc((f.quotes || []).join('\n'))}</textarea>
-          <div class="form-hint">One quote per line</div>
-        </div>
-
-        <div class="form-group">
-          <label>Color</label>
-          <div class="color-input-row">
-            <input type="color" id="fColor" value="${f.color || '#c1272d'}">
-            <span class="text-muted" id="fColorHex">${f.color || '#c1272d'}</span>
-          </div>
-        </div>
-
-        <div class="form-group">
-          <label>Character Image</label>
-          <div class="image-upload-area" id="uploadArea">
-            ${imgSrc ? `<img class="upload-preview" id="imgPreview" src="${esc(imgSrc)}" alt="Preview">` : '<img class="upload-preview" id="imgPreview" style="display:none" alt="Preview">'}
-            <div class="upload-icon" id="uploadIcon" ${imgSrc ? 'style="display:none"' : ''}>
-              <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-            </div>
-            <div class="upload-text" id="uploadText">${imgSrc ? 'Click or drag to replace image' : 'Click or drag an image here'}</div>
-            <input type="file" accept="image/*" id="fImage">
-          </div>
-          <div style="display:flex;gap:8px;margin-top:10px">
-            <button type="button" class="btn btn-sm btn-accent" id="formCameraBtn">${cameraIconSVG} Take Photo</button>
-            <input type="file" accept="image/*" capture="environment" id="fCamera" hidden>
-          </div>
-          <div class="form-hint">Images are compressed and uploaded to cloud storage.</div>
-        </div>
-
-        <div class="form-actions">
-          <a href="${isEdit ? `#/bio/${esc(editId)}` : '#/database'}" class="btn btn-ghost">Cancel</a>
-          <button type="submit" class="btn btn-primary">${isEdit ? 'Save Changes' : 'Add Character'}</button>
-        </div>
+        <label class="field"><span>Background</span><textarea class="input" name="bio" rows="4">${esc(f.bio)}</textarea></label>
+        <label class="field"><span>Friends <small>separated by commas</small></span><input class="input" name="friends" value="${esc((f.friends || []).join(', '))}"></label>
+        <label class="field"><span>Famous lines <small>one per line</small></span><textarea class="input" name="quotes" rows="3">${esc((f.quotes || []).join('\n'))}</textarea></label>
+        <label class="field field-color"><span>Car colour</span><input type="color" name="color" value="${esc(f.color || '#c1272d')}"></label>
+        <div class="actions"><a class="btn btn-quiet" href="${back}">Cancel</a><button class="btn btn-red" id="charSave">${char ? 'Save changes' : 'Add character'}</button></div>
       </form>
     </div>`;
 
-  // Color picker sync
-  const colorInput = document.getElementById('fColor');
-  const colorHex   = document.getElementById('fColorHex');
-  colorInput.addEventListener('input', () => { colorHex.textContent = colorInput.value; });
+  wirePhotoPicker(appEl, (picked) => {
+    file = picked;
+    const preview = appEl.querySelector('#charPreview');
+    preview.src = URL.createObjectURL(picked);
+    preview.hidden = false;
+  });
 
-  // Image upload
-  let pendingFile = null;
-  const fileInput   = document.getElementById('fImage');
-  const cameraInput = document.getElementById('fCamera');
-  const preview     = document.getElementById('imgPreview');
-  const uploadIcon  = document.getElementById('uploadIcon');
-  const uploadText  = document.getElementById('uploadText');
-
-  function showPreview(file) {
-    pendingFile = file;
-    const url = URL.createObjectURL(file);
-    preview.src = url;
-    preview.style.display = 'block';
-    uploadIcon.style.display = 'none';
-    uploadText.textContent = 'Image selected — will upload on save';
-  }
-
-  fileInput.addEventListener('change', () => { if (fileInput.files[0]) showPreview(fileInput.files[0]); });
-  cameraInput.addEventListener('change', () => { if (cameraInput.files[0]) showPreview(cameraInput.files[0]); });
-  document.getElementById('formCameraBtn').addEventListener('click', () => cameraInput.click());
-
-  // Form submit
-  document.getElementById('charForm').addEventListener('submit', async (e) => {
+  appEl.querySelector('#charForm').addEventListener('submit', async (e) => {
     e.preventDefault();
+    const data  = new FormData(e.target);
+    const field = (k) => data.get(k).trim();
+    const button = appEl.querySelector('#charSave');
+    if (!field('name') || button.disabled) return;
 
-    const name    = document.getElementById('fName').value.trim();
-    const number  = document.getElementById('fNumber').value.trim();
-    const sponsor = document.getElementById('fSponsor').value.trim();
-    const bio     = document.getElementById('fBio').value.trim();
-    const friends = document.getElementById('fFriends').value.split(',').map(s => s.trim()).filter(Boolean);
-    const quotes  = document.getElementById('fQuotes').value.split('\n').map(s => s.trim()).filter(Boolean);
-    const color   = document.getElementById('fColor').value;
-    const movies  = [...document.querySelectorAll('input[name="movies"]:checked')].map(cb => cb.value);
-
-    if (!name) { alert('Name is required.'); return; }
-
-    const id = isEdit ? editId : slugify(name);
-
-    // Upload image to Supabase if a new file was selected
-    let imageUrl = isEdit && char.image ? char.image : '';
-    let imagesArr = isEdit && char.images ? [...char.images] : [];
-
-    if (pendingFile) {
-      const url = await handlePhotoUpload(pendingFile, id);
-      if (url) {
-        imagesArr.push(url);
-        imageUrl = ''; // No longer need legacy image field
-      }
+    const same = findSameCharacter(field('name'), field('number'));
+    if (same && same.id !== editId) {
+      openDialog(`<div class="stack"><h2>Already in the database</h2>
+        <p>${esc(same.name)}${same.number ? ` #${esc(same.number)}` : ''} is there already. If this is a different character, give it a different name or number.</p>
+        <div class="actions"><button class="btn btn-quiet" data-close>Keep editing</button><a class="btn btn-red" data-close href="#/bio/${esc(same.id)}">Open ${esc(same.name)}</a></div></div>`);
+      return;
     }
 
-    const charData = {
-      id,
-      number,
-      name,
-      sponsor,
-      movies,
-      bio,
-      friends,
-      quotes,
-      color,
-      image: imageUrl,
-      images: imagesArr,
-      isCustom: isEdit ? (char.isCustom || false) : true,
-    };
+    const id     = editId || slugify(field('name')) || `car-${Date.now()}`;
+    const images = [...(char?.images || [])];
+    let profileImage = char?.profileImage || '';
+    if (file) {
+      button.disabled = true;
+      const url = await uploadPhoto(file, id);
+      button.disabled = false;
+      if (!url) return;
+      images.push(url);
+      profileImage = url;
+    }
 
-    saveCharacter(charData);
+    saveCharacter({
+      ...char, id, images, profileImage,
+      name: field('name'), number: field('number'), sponsor: field('sponsor'), bio: field('bio'), color: data.get('color'),
+      movies: data.getAll('movies'),
+      friends: field('friends').split(',').map(s => s.trim()).filter(Boolean),
+      quotes: field('quotes').split('\n').map(s => s.trim()).filter(Boolean),
+      image: char?.image || '',
+      isCustom: char ? !!char.isCustom : true,
+    });
+    toast(char ? 'Changes saved' : `${field('name')} added`, 'good');
     navigate(`#/bio/${id}`);
   });
 }
 
-// ── My Cars View (global) ─────────────────────────────────────
-let acStatusFilter = 'all'; // all | owned | wishlist
-let acTypeFilter   = 'all'; // all | large | mini
-let acSearch       = '';
-let acTileSize     = 'small'; // small | large
+// ── All Cars ──────────────────────────────────────────────────
+let acStatus = 'all';      // all | owned | wishlist
+let acType   = 'all';      // all | large | mini
+let acSearch = '';
+let acSmall  = true;
+const acOpen = new Set();  // character ids that are expanded
 
 function renderMyCars(appEl) {
-  const allChars = getAllCharacters();
-  const charMap = {};
-  for (const c of allChars) charMap[c.id] = c;
-
-  // Gather all tracked items across all characters
-  let items = getAllItems().map(item => ({
-    ...item,
-    charName: charMap[item.carId]?.name || item.carId,
-    charImg:  charMap[item.carId] ? resolveImage(charMap[item.carId]) : null,
-  }));
-
-  // Apply filters
-  if (acStatusFilter === 'owned')    items = items.filter(i => i.status !== 'unpurchased');
-  if (acStatusFilter === 'wishlist') items = items.filter(i => i.status === 'unpurchased');
-  if (acTypeFilter === 'large')      items = items.filter(i => i.type === 'large');
-  if (acTypeFilter === 'mini')       items = items.filter(i => i.type === 'mini');
-  if (acSearch) {
-    const q = acSearch.toLowerCase();
-    items = items.filter(i => i.name.toLowerCase().includes(q) || i.charName.toLowerCase().includes(q));
-  }
-
-  // Sort by character name, then owned first, then type
-  items.sort((a, b) => {
-    if (a.charName !== b.charName) return a.charName.localeCompare(b.charName);
-    if (a.status !== b.status) return a.status === 'unpurchased' ? 1 : -1;
-    if (a.type !== b.type) return a.type === 'large' ? -1 : 1;
-    return a.name.localeCompare(b.name);
-  });
-
-  // Group by character
-  const groups = [];
-  let currentGroup = null;
-  for (const item of items) {
-    if (!currentGroup || currentGroup.carId !== item.carId) {
-      currentGroup = { carId: item.carId, charName: item.charName, charImg: item.charImg, items: [] };
-      groups.push(currentGroup);
-    }
-    currentGroup.items.push(item);
-  }
-
-  const allItems = getAllItems();
-  const totalOwned = allItems.filter(i => i.status !== 'unpurchased').length;
-  const totalWish  = allItems.filter(i => i.status === 'unpurchased').length;
-
-  function itemTileHTML(item) {
-    const isWish = item.status === 'unpurchased';
-    return `
-    <div class="allcars-tile ${isWish ? 'allcars-tile-wish' : ''}">
-      ${item.photo
-        ? `<img class="allcars-tile-photo" src="${esc(item.photo)}" alt="" loading="lazy" decoding="async">`
-        : `<div class="allcars-tile-no-photo"></div>`}
-      <div class="allcars-tile-info">
-        <div class="allcars-tile-name">${esc(item.name)}</div>
-        <div class="allcars-tile-badges">
-          <span class="allcars-type-badge">${esc(item.type)}</span>
-          <span class="allcars-status-badge ${isWish ? 'wish' : 'owned'}">${isWish ? 'Wishlist' : 'Owned'}</span>
-        </div>
-      </div>
-    </div>`;
-  }
-
-  function groupHTML(group, idx) {
-    const ownedCount = group.items.filter(i => i.status !== 'unpurchased').length;
-    const wishCount = group.items.filter(i => i.status === 'unpurchased').length;
-    return `
-    <div class="allcars-group">
-      <div class="allcars-group-header collapsed" data-collapse="${idx}">
-        ${group.charImg ? `<img class="allcars-group-img" src="${esc(group.charImg)}" alt="" loading="lazy" decoding="async">` : `<div class="allcars-group-img-empty"></div>`}
-        <span class="allcars-group-name">${esc(group.charName)}</span>
-        ${ownedCount > 0 ? `<span class="allcars-group-badge owned">${ownedCount}</span>` : ''}
-        ${wishCount > 0 ? `<span class="allcars-group-badge wish">${wishCount}</span>` : ''}
-        <svg class="allcars-group-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
-      </div>
-      <div class="allcars-grid ${acTileSize === 'small' ? 'allcars-grid-small' : ''} collapsed" id="allcars-grid-${idx}">
-        ${group.items.map(itemTileHTML).join('')}
-      </div>
-    </div>`;
-  }
-
+  const option = (value, label, current) => `<option value="${value}" ${value === current ? 'selected' : ''}>${label}</option>`;
   appEl.innerHTML = `
     <div class="page">
-      <div class="stripe-header">
-        <h2>All Cars</h2>
-        <p>${totalOwned} owned · ${totalWish} wishlist</p>
+      <header class="page-head"><h1>All Cars</h1><p id="acTotals"></p></header>
+      <div class="toolbar">
+        <div class="search">${icons.search}<input class="input" id="acSearch" type="search" placeholder="Search" aria-label="Search cars" value="${esc(acSearch)}"></div>
+        <select class="input" id="acStatus" aria-label="Status">${option('all', 'All status', acStatus)}${option('owned', 'Owned', acStatus)}${option('wishlist', 'Wishlist', acStatus)}</select>
+        <select class="input" id="acType" aria-label="Size">${option('all', 'All sizes', acType)}${option('large', 'Large', acType)}${option('mini', 'Mini', acType)}</select>
+        <div class="tool-group">
+          <button class="icon-btn" id="acSize"></button>
+          <button class="icon-btn" id="acExpand" aria-label="Expand all" title="Expand all">${icons.expand}</button>
+          <button class="icon-btn" id="acCollapse" aria-label="Collapse all" title="Collapse all">${icons.collapse}</button>
+        </div>
       </div>
-
-      <div class="allcars-filters">
-        <input class="allcars-search" id="acSearchInput" type="text" placeholder="Search..." value="${esc(acSearch)}">
-        <select class="allcars-select" id="acStatusFilter">
-          <option value="all" ${acStatusFilter === 'all' ? 'selected' : ''}>All Status</option>
-          <option value="owned" ${acStatusFilter === 'owned' ? 'selected' : ''}>Owned</option>
-          <option value="wishlist" ${acStatusFilter === 'wishlist' ? 'selected' : ''}>Wishlist</option>
-        </select>
-        <select class="allcars-select" id="acTypeFilter">
-          <option value="all" ${acTypeFilter === 'all' ? 'selected' : ''}>All Types</option>
-          <option value="large" ${acTypeFilter === 'large' ? 'selected' : ''}>Large</option>
-          <option value="mini" ${acTypeFilter === 'mini' ? 'selected' : ''}>Mini</option>
-        </select>
-        <span class="allcars-count">${items.length} result${items.length !== 1 ? 's' : ''}</span>
-        <button class="allcars-tile-toggle" id="acTileSizeBtn" title="Toggle tile size">
-          ${acTileSize === 'small'
-            ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>'
-            : '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="7" rx="1"/><rect x="3" y="14" width="18" height="7" rx="1"/></svg>'}
-        </button>
-        <button class="allcars-tile-toggle" id="acExpandAllBtn" title="Expand all">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="7 13 12 18 17 13"/><polyline points="7 6 12 11 17 6"/></svg>
-        </button>
-        <button class="allcars-tile-toggle" id="acCollapseAllBtn" title="Collapse all">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 11 12 6 7 11"/><polyline points="17 18 12 13 7 18"/></svg>
-        </button>
-      </div>
-
-      ${groups.length === 0 ? `
-        <div class="empty-state">
-          <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 00-2-2h-4a2 2 0 00-2 2v2"/></svg>
-          <h3>No die-casts here</h3>
-          <p>Add die-casts from any character's profile page.</p>
-        </div>` :
-        `<div class="allcars-columns">${groups.map((g, i) => groupHTML(g, i)).join('')}</div>`}
+      <p class="hint" id="acCount" role="status"></p>
+      <div id="acList"></div>
     </div>`;
 
-  // Search input
-  let acDebounce;
-  document.getElementById('acSearchInput').addEventListener('input', (e) => {
-    acSearch = e.target.value;
-    clearTimeout(acDebounce);
-    acDebounce = setTimeout(() => renderMyCars(appEl), 200);
+  const update = () => updateMyCars(appEl);
+  const onSearch = debounced(update);
+  appEl.querySelector('#acSearch').addEventListener('input', (e) => { acSearch = e.target.value; onSearch(); });
+  appEl.querySelector('#acStatus').addEventListener('change', (e) => { acStatus = e.target.value; update(); });
+  appEl.querySelector('#acType').addEventListener('change', (e) => { acType = e.target.value; update(); });
+  appEl.querySelector('#acSize').addEventListener('click', () => { acSmall = !acSmall; update(); });
+  appEl.querySelector('#acExpand').addEventListener('click', () => {
+    appEl.querySelectorAll('[data-group]').forEach(g => acOpen.add(g.dataset.group));
+    update();
   });
-
-  // Dropdown filters
-  document.getElementById('acStatusFilter').addEventListener('change', (e) => {
-    acStatusFilter = e.target.value;
-    renderMyCars(appEl);
+  appEl.querySelector('#acCollapse').addEventListener('click', () => { acOpen.clear(); update(); });
+  appEl.querySelector('#acList').addEventListener('click', (e) => {
+    if (e.target.closest('a')) return;               // photos open the character
+    const head = e.target.closest('.group-head');
+    if (!head) return;
+    const group = head.closest('[data-group]');
+    const open  = group.classList.toggle('open');
+    head.querySelector('.group-toggle').setAttribute('aria-expanded', open);
+    acOpen[open ? 'add' : 'delete'](group.dataset.group);
   });
-  document.getElementById('acTypeFilter').addEventListener('change', (e) => {
-    acTypeFilter = e.target.value;
-    renderMyCars(appEl);
-  });
-
-  // Tile size toggle
-  document.getElementById('acTileSizeBtn').addEventListener('click', () => {
-    acTileSize = acTileSize === 'small' ? 'large' : 'small';
-    renderMyCars(appEl);
-  });
-
-  // Expand / collapse all
-  document.getElementById('acExpandAllBtn').addEventListener('click', () => {
-    appEl.querySelectorAll('.allcars-group-header.collapsed').forEach(h => {
-      h.classList.remove('collapsed');
-      const grid = document.getElementById('allcars-grid-' + h.dataset.collapse);
-      if (grid) grid.classList.remove('collapsed');
-    });
-  });
-  document.getElementById('acCollapseAllBtn').addEventListener('click', () => {
-    appEl.querySelectorAll('.allcars-group-header').forEach(h => {
-      h.classList.add('collapsed');
-      const grid = document.getElementById('allcars-grid-' + h.dataset.collapse);
-      if (grid) grid.classList.add('collapsed');
-    });
-  });
-
-  // Collapse / expand groups
-  appEl.querySelectorAll('[data-collapse]').forEach(el => {
-    el.addEventListener('click', () => {
-      const idx = el.dataset.collapse;
-      const grid = document.getElementById('allcars-grid-' + idx);
-      const isCollapsed = grid.classList.toggle('collapsed');
-      el.classList.toggle('collapsed', isCollapsed);
-    });
-  });
-
-  // Navigate to character bio only on image click
-  appEl.querySelectorAll('.allcars-group-img, .allcars-group-img-empty').forEach(el => {
-    el.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const idx = el.closest('[data-collapse]')?.dataset.collapse;
-      if (idx !== undefined && groups[idx]) navigate(`#/bio/${groups[idx].carId}`);
-    });
-  });
+  update();
 }
 
-// ── Register Routes ───────────────────────────────────────────
+function updateMyCars(appEl) {
+  const list = appEl.querySelector('#acList');
+  if (!list) return;
+  const chars = new Map(getAllCharacters().map(c => [c.id, c]));
+  const all   = getAllItems().filter(i => chars.has(i.carId));
+  const q     = acSearch.trim().toLowerCase();
+  const items = all.filter(i =>
+    (acStatus === 'all' || isWish(i) === (acStatus === 'wishlist')) &&
+    (acType === 'all' || i.type === acType) &&
+    (!q || i.name.toLowerCase().includes(q) || chars.get(i.carId).name.toLowerCase().includes(q)));
+
+  const groups = [...new Set(items.map(i => i.carId))].map(id => ({
+    char: chars.get(id),
+    items: items.filter(i => i.carId === id).sort((a, b) =>
+      isWish(a) - isWish(b) || a.type.localeCompare(b.type) || a.name.localeCompare(b.name)),
+  })).sort((a, b) => a.char.name.localeCompare(b.char.name));
+
+  const wishTotal = all.filter(isWish).length;
+  appEl.querySelector('#acTotals').textContent = `${all.length} cars: ${all.length - wishTotal} owned, ${wishTotal} on the wishlist`;
+  appEl.querySelector('#acCount').textContent  = items.length === all.length ? '' : `Showing ${plural(items.length, 'car')}`;
+  const size = appEl.querySelector('#acSize');
+  size.innerHTML = acSmall ? icons.bigTiles : icons.database;
+  size.title = acSmall ? 'Large tiles' : 'Small tiles';
+  size.setAttribute('aria-label', size.title);
+
+  list.innerHTML = groups.length ? `<div class="groups">${groups.map(({ char, items }) => {
+    const wish  = items.filter(isWish).length;
+    const owned = items.length - wish;
+    const open  = acOpen.has(char.id);
+    const href  = `#/bio/${esc(char.id)}`;
+    return `
+      <section class="group ${open ? 'open' : ''}" data-group="${esc(char.id)}">
+        <div class="group-head">
+          <a class="choice-img" href="${href}" aria-label="Open ${esc(char.name)}">${carImageHTML(char)}</a>
+          <button class="group-toggle" aria-expanded="${open}"><span>${esc(char.name)}</span></button>
+          ${owned ? `<span class="dot dot-owned" title="${owned} owned">${owned}</span>` : ''}
+          ${wish ? `<span class="dot dot-wish" title="${wish} on the wishlist">${wish}</span>` : ''}
+          ${icons.chevron}
+        </div>
+        <div class="tiles ${acSmall ? 'tiles-small' : ''}">${items.map(i => `
+          <a class="tile ${isWish(i) ? 'tile-wish' : ''}" href="${href}" title="${esc(i.name)}" aria-label="${esc(i.name)}, ${isWish(i) ? 'wishlist' : 'owned'}, ${i.type}">
+            <span class="tile-photo">${i.photo ? `<img src="${esc(i.photo)}" alt="" loading="lazy" decoding="async">` : `<span>${esc(i.name)}</span>`}</span>
+            <span class="tile-info"><strong>${esc(i.name)}</strong><small>${i.type === 'mini' ? 'Mini' : 'Large'}, ${isWish(i) ? 'wishlist' : 'owned'}</small></span>
+          </a>`).join('')}</div>
+      </section>`;
+  }).join('')}</div>` : emptyHTML('No die-casts here', all.length ? 'Try a different search or filter.' : 'Scan a car, or add a model from a character’s page.');
+}
+
+// ── Routes and start-up ───────────────────────────────────────
 onRoute('/dashboard',  renderDashboard);
 onRoute('/database',   renderDatabase);
 onRoute('/bio/:id',    renderBio);
 onRoute('/collection', renderCollection);
 onRoute('/mycars',     renderMyCars);
+onRoute('/scan',       renderScan);
 onRoute('/add',        (appEl) => renderAddEdit(appEl, null));
 onRoute('/edit/:id',   renderAddEdit);
 
-// ── Boot ──────────────────────────────────────────────────────
-renderNavbar();
+// A photo that no longer exists leaves an empty frame, not a broken-image icon
+document.addEventListener('error', (e) => { if (e.target.tagName === 'IMG') e.target.classList.add('broken'); }, true);
 
-// Load remote data before first render, then start router
-initSync().then(() => {
-  // Remove tracked items for deleted characters
-  const validIds = new Set(getAllCharacters().map(c => c.id));
-  cleanOrphans(validIds);
+window.addEventListener('cars:sync-failed', () =>
+  toast('Saved on this device, but not to the cloud. Check your connection.', 'error'));
+
+renderNavigation();
+initSync().then((loaded) => {
   initRouter();
+  if (!loaded) toast('Couldn’t load the latest list. Showing the copy saved on this device.', 'error');
 });

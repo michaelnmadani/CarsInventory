@@ -14,9 +14,20 @@ const COLLECTION_KEY = 'cars_collection';
  * }
  */
 
+let cachedText = null;
+let cached     = {};
+
 export function getCollection() {
+  const text = localStorage.getItem(COLLECTION_KEY) || '{}';
+  if (text === cachedText) return cached;
+  cached     = parseCollection(text);
+  cachedText = text;
+  return cached;
+}
+
+function parseCollection(text) {
   try {
-    const raw = JSON.parse(localStorage.getItem(COLLECTION_KEY) || '{}');
+    const raw = JSON.parse(text);
     // Migrate old format { large: N, mini: N } → new items[] format
     for (const id in raw) {
       if (!raw[id].items) {
@@ -32,7 +43,9 @@ export function getCollection() {
 }
 
 function save(col) {
-  localStorage.setItem(COLLECTION_KEY, JSON.stringify(col));
+  cached     = col;
+  cachedText = JSON.stringify(col);
+  localStorage.setItem(COLLECTION_KEY, cachedText);
   syncToRemote(COLLECTION_KEY);
 }
 
@@ -65,17 +78,12 @@ export function getAllItems() {
   return result;
 }
 
-/** Remove collection entries whose character no longer exists */
-export function cleanOrphans(validIds) {
+/** Remove every tracked item of one character (used when the character is deleted) */
+export function removeCharacterItems(carId) {
   const col = getCollection();
-  let changed = false;
-  for (const carId in col) {
-    if (!validIds.has(carId)) {
-      delete col[carId];
-      changed = true;
-    }
-  }
-  if (changed) save(col);
+  if (!col[carId]) return;
+  delete col[carId];
+  save(col);
 }
 
 /** Get all tracked items for a character */
@@ -88,8 +96,10 @@ export function getCarItems(carId) {
 export function addCarItem(carId, name, type, photo = '', status = 'owned') {
   const col = getCollection();
   if (!col[carId]) col[carId] = { items: [] };
-  col[carId].items.push({ id: genId(), name, type, photo, status });
+  const item = { id: genId(), name, type, photo, status };
+  col[carId].items.push(item);
   save(col);
+  return item;
 }
 
 /** Remove a tracked item by its unique id */
@@ -119,17 +129,16 @@ export function updateItemStatus(carId, itemId, status) {
   save(col);
 }
 
-export function getStats(totalChars) {
-  const col = getCollection();
-  let totalLarge = 0, totalMini = 0, uniqueOwned = 0;
-  for (const id in col) {
-    const items = (col[id]?.items || []).filter(i => i.status !== 'unpurchased');
-    const large = items.filter(i => i.type === 'large').length;
-    const mini  = items.filter(i => i.type === 'mini').length;
+/** Totals for the given characters. Wishlist items don't count as owned. */
+export function getStats(chars) {
+  let totalLarge = 0, totalMini = 0, totalWish = 0, uniqueOwned = 0;
+  for (const { id } of chars) {
+    const { large, mini } = getCarCount(id);
     totalLarge += large;
     totalMini  += mini;
-    if (large > 0 || mini > 0) uniqueOwned++;
+    totalWish  += getCarItems(id).length - large - mini;
+    if (large + mini > 0) uniqueOwned++;
   }
-  const pct = totalChars > 0 ? Math.round((uniqueOwned / totalChars) * 100) : 0;
-  return { totalLarge, totalMini, uniqueOwned, total: totalChars, pct };
+  const total = chars.length;
+  return { total, uniqueOwned, totalLarge, totalMini, totalWish, pct: total ? Math.round((uniqueOwned / total) * 100) : 0 };
 }
